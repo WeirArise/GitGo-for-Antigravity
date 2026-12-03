@@ -1,0 +1,12 @@
+{
+  "name": "git-control",
+  "displayName": "Git 管理",
+  "version": "1.0.0",
+  "description": "Antigravity 可视化 Git 客户端插件（全中文汉化）：提交图谱、暂存与分块提交、并排合并冲突解决、交互式变基、储藏与工作树、GitHub/GitLab/Bitbucket MR/PR 审阅、CI 流水线、多仓库总览及 SSH 远程项目支持。",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "打开 Git 管理面板查看当前仓库的提交图谱与未提交变更",
+    "打开 Git 管理查看待我审阅的 MR / PR 和 CI 流水线状态",
+    "打开 Git 管理的多仓库总览，检查所有本地和远程分支状态"
+  ]
+}

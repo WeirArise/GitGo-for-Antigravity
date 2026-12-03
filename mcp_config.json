@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "git-control": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/bin/git-control-server", "--data-dir=${PLUGIN_DATA}"]
+    }
+  }
+}

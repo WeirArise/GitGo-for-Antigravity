@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Git 管理</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="wide agy-focusing" style="--load-p: 0.12">
+    <div id="agyProgress" class="agy-progress" aria-hidden="true"></div>
+    <div id="agyDuoStage" class="agy-duo-stage">
+      <div id="agyDuoHorizon" class="agy-duo-horizon" aria-hidden="true">
+        <span class="agy-duo-horizon-dot"></span>
+        <span id="agyDuoTarget" class="agy-duo-horizon-name"></span>
+        <span id="agyDuoPct" class="agy-duo-horizon-pct"></span>
+        <span class="agy-duo-horizon-track"><i id="agyDuoTrackFill"></i></span>
+      </div>
+      <div id="agyDuoSurface" class="agy-duo-surface gitgo-shell">
+        <aside id="gitgoRail" class="gitgo-rail" aria-label="GitGo 导航">
+          <button id="gitgoBrandBtn" class="gitgo-brand-btn" title="仓库概览">
+            <svg class="gitgo-mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+              <defs>
+                <linearGradient id="ggBrandGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#fb923c" />
+                  <stop offset="100%" stop-color="#ea580c" />
+                </linearGradient>
+              </defs>
+              <rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGrad)" />
+              <circle cx="16" cy="11.2" r="2.2" fill="#fff" />
+              <circle cx="13" cy="20.2" r="2" fill="#fff" />
+              <circle cx="20.5" cy="18" r="2" fill="#fff" />
+              <path d="M16 13.4V17.4M16 14.4L19.1 17M16 16.4L13.9 18.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
+          <nav class="tabs gitgo-rail-nav" id="tabs">
+            <span class="tab active"><span class="rail-lbl">工作区</span></span>
+            <span class="tab"><span class="rail-lbl">历史</span></span>
+            <span class="tab"><span class="rail-lbl">总览</span></span>
+          </nav>
+          <div id="gitgoRailFoot" class="gitgo-rail-foot">
+            <button class="icon-btn side-toggle" id="sideToggle" title="切换分支侧栏" aria-label="切换分支侧栏"></button>
+            <div id="gitgoRailMeta" class="gitgo-rail-meta"></div>
+          </div>
+        </aside>
+        <div class="gitgo-shell-main">
+          <header class="gitgo-topbar">
+            <div class="gitgo-crumb">
+              <button type="button" class="rov-nav-btn" id="rovNavBtn" title="仓库概览">
+                <span class="rov-nav-grid" id="rovNavIcon"></span><span class="rov-nav-brand" aria-hidden="true"><svg class="gitgo-mark" width="20" height="20" viewBox="0 0 32 32"><defs><linearGradient id="ggBrandGradSm" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fb923c" /><stop offset="100%" stop-color="#ea580c" /></linearGradient></defs><rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGradSm)" /><circle cx="16" cy="11.2" r="2.2" fill="#fff" /><circle cx="13" cy="20.2" r="2" fill="#fff" /><circle cx="20.5" cy="18" r="2" fill="#fff" /><path d="M16 13.4V17.4M16 14.4L19.1 17M16 16.4L13.9 18.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" /></svg></span><span class="rov-nav-lbl" id="rovNavLabel">仓库概览</span>
+              </button>
+              <div class="repo-line">
+                <button class="repo-btn grow" id="repoBtn" title="切换仓库">
+                  <span id="repoIcon"></span><span class="ellipsis" id="repoName">GitGo</span
+                  ><span id="repoHost" class="host-badge" hidden></span
+                  ><span id="repoCaret" class="dim"></span>
+                </button>
+              </div>
+              <span class="gitgo-crumb-sep" aria-hidden="true">/</span>
+              <div class="row" id="branchLine">
+                <span class="agy-skel-chip" style="width: 82px"></span>
+                <span class="agy-skel-chip" style="width: 52px"></span>
+              </div>
+            </div>
+            <div class="toolbar gitgo-toolbar" id="toolbar">
+              <span class="agy-skel-btn"></span><span class="agy-skel-btn"></span><span class="agy-skel-btn"></span>
+            </div>
+          </header>
+          <div id="gitgoModeBar" class="gg-mode-bar" aria-label="模式与视图切换"></div>
+          <div class="side-backdrop" id="sideBackdrop"></div>
+          <div class="wide-body">
+            <aside id="side"></aside>
+            <div class="wide-main">
+              <main id="main">
+                <div class="agy-boot-ghost" aria-hidden="true">
+                  <div class="agy-ghost-bar">
+                    <span class="agy-ghost-pill" style="width: 112px"></span>
+                    <span class="agy-ghost-pill" style="width: 64px"></span>
+                    <span class="agy-ghost-search"></span>
+                  </div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-mod"></i><b class="agy-gbadge c-mod"></b><span style="width: 56%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><b class="agy-gbadge c-blue"></b><span style="width: 72%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><b class="agy-gbadge c-red"></b><span style="width: 64%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><b class="agy-gbadge c-purple"></b><span style="width: 78%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><b class="agy-gbadge c-blue"></b><span style="width: 52%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-green"></i><b class="agy-gbadge c-green"></b><span style="width: 66%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><b class="agy-gbadge c-teal"></b><span style="width: 58%"></span><em class="agy-ghash"></em></div>
+                  <div class="agy-ghost-row"><i class="agy-gdot c-blue"></i><span style="width: 44%"></span><em class="agy-ghash"></em></div>
+                </div>
+              </main>
+            </div>
+          </div>
+          <div id="banner" class="gitgo-statusbar">
+            <div class="agy-smart-bar agy-skel-smart" aria-hidden="true">
+              <span class="agy-skel-line" style="width: 140px"></span>
+              <span class="agy-skel-chip" style="width: 64px"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="agy-duo-veil" aria-hidden="true">
+        <div class="agy-duo-blur agy-duo-blur-3"></div>
+        <div class="agy-duo-blur agy-duo-blur-2"></div>
+        <div class="agy-duo-blur agy-duo-blur-1"></div>
+        <div class="agy-duo-shade"></div>
+      </div>
+    </div>
+    <div id="gitgoMinGuard" class="gitgo-min-guard" hidden aria-live="polite" role="status">
+      <div class="gitgo-min-card">
+        <div class="gitgo-min-visual" aria-hidden="true">
+          <span class="gitgo-min-arrow left">‹</span>
+          <svg class="gitgo-mark" width="26" height="26" viewBox="0 0 32 32">
+            <rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGrad)" />
+            <circle cx="16" cy="11.2" r="2.2" fill="#fff" />
+            <circle cx="13" cy="20.2" r="2" fill="#fff" />
+            <circle cx="20.5" cy="18" r="2" fill="#fff" />
+            <path d="M16 13.4V17.4M16 14.4L19.1 17M16 16.4L13.9 18.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <span class="gitgo-min-arrow right">›</span>
+        </div>
+        <div id="gitgoMinTitle" class="gitgo-min-title">窗口宽度不足</div>
+        <div class="gitgo-min-meters">
+          <div id="gitgoMinWRow" class="gitgo-min-meter">
+            <div class="gitgo-min-row-top">
+              <span class="gitgo-min-k">WIDTH</span>
+              <span id="gitgoMinWVal" class="gitgo-min-v"></span>
+            </div>
+            <div class="gitgo-min-bar"><i id="gitgoMinWBar"></i></div>
+          </div>
+          <div id="gitgoMinHRow" class="gitgo-min-meter">
+            <div class="gitgo-min-row-top">
+              <span class="gitgo-min-k">HEIGHT</span>
+              <span id="gitgoMinHVal" class="gitgo-min-v"></span>
+            </div>
+            <div class="gitgo-min-bar"><i id="gitgoMinHBar"></i></div>
+          </div>
+        </div>
+        <div id="gitgoMinHint" class="gitgo-min-hint"></div>
+        <button id="gitgoMinBypass" class="gitgo-min-bypass" type="button"></button>
+      </div>
+    </div>
+    <div id="toasts"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

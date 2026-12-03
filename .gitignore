@@ -1,0 +1,7 @@
+node_modules/
+.data/
+bin/native/
+rust/gitgo-native/target/
+.DS_Store
+*.log
+*.tmp
