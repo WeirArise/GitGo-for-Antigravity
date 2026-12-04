@@ -1,8 +1,9 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
+import { bundle as bundleCss } from 'lightningcss'
 
 const require = createRequire(import.meta.url)
 const antIcons = require('@ant-design/icons-svg')
@@ -59,7 +60,6 @@ const ANT_ICON_MAP = {
   eyeOff: 'EyeInvisibleTwoTone',
   cloud: 'CloudTwoTone',
   sparkle: 'ThunderboltTwoTone',
-  expand: 'FullscreenOutlined',
   edit: 'EditTwoTone'
 }
 
@@ -95,18 +95,37 @@ const bridgeBuild = await esbuild.build({
   format: 'iife',
   target: ['es2022'],
   minify: true,
+  treeShaking: true,
+  legalComments: 'none',
   write: false
 })
 const bridgeJs = bridgeBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
 
-// 2. Minify CSS for faster iframe transfer and first-paint parsing
-const cssMin = await esbuild.transform(read('style.css'), {
-  loader: 'css',
-  minify: true
+// 2. Bundle & minify modular CSS (panel/style.css -> panel/css/*.css) with Rust-powered LightningCSS
+const cssOut = bundleCss({
+  filename: path.join(panel, 'style.css'),
+  minify: true,
+  sourceMap: false,
+  targets: {
+    chrome: 115 << 16
+  }
 })
-const css = cssMin.code.replace(/<\/style/gi, '<\\/style')
+const css = Buffer.from(cssOut.code).toString('utf8').replace(/<\/style/gi, '<\\/style')
 
-// 3. Inline Alibaba Ant Design Two-Tone SVG icons (locales are injected dynamically per active language by mcp-server.mjs, saving ~80-150 KB on cold paint!)
+// 3. Pre-bundle inline Web Worker (panel/js/worker-entry.ts) as a compact IIFE string for CSP-safe Blob Worker creation
+const workerBuild = await esbuild.build({
+  entryPoints: [path.join(panel, 'js/worker-entry.ts')],
+  bundle: true,
+  format: 'iife',
+  target: ['es2022'],
+  minify: true,
+  treeShaking: true,
+  legalComments: 'none',
+  write: false
+})
+const workerCode = workerBuild.outputFiles[0].text
+
+// 4. Inline Alibaba Ant Design Two-Tone SVG icons (locales are injected dynamically per active language by mcp-server.mjs)
 const icons = buildAntIcons()
 
 const locPlaceholder = /\/\*@locales\*\/[^]*?\/\*@end\*\//
@@ -118,7 +137,7 @@ const appInlined = app
   .replace(locPlaceholder, () => '/*@locales*/ {} /*@end*/')
   .replace(iconPlaceholder, () => '/*@icons*/ ' + JSON.stringify(icons) + ' /*@end*/')
 
-// Bundle & minify app.js as an IIFE so esbuild mangles all internal identifiers (saves ~200 KB + faster parse)
+// Bundle & minify app.js (+ panel/js/*.ts modules) as an IIFE so esbuild mangles all internal identifiers
 const appBuild = await esbuild.build({
   stdin: {
     contents: appInlined,
@@ -129,16 +148,30 @@ const appBuild = await esbuild.build({
   bundle: true,
   format: 'iife',
   target: ['es2022'],
+  define: {
+    __GITGO_WORKER_SRC__: JSON.stringify(workerCode)
+  },
   minify: true,
+  treeShaking: true,
+  legalComments: 'none',
   write: false
 })
 const js = appBuild.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
 const buildId = Date.now().toString(36)
 
+// Safe HTML shell minifier (strips comments and inter-tag indentation whitespace before injecting style/scripts)
+function minifyHtmlShell(src) {
+  return src
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s+</g, '><')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 // 4. Pack self-contained panel/graph.html
 const linkTag = /<link rel="stylesheet" href="style\.css"\s*\/?>/
 const scriptTag = /<script type="module" src="app\.js"><\/script>/
-let html = read('tab.html')
+let html = minifyHtmlShell(read('tab.html'))
 if (!linkTag.test(html) || !scriptTag.test(html)) {
   throw new Error('tab.html no longer has the expected style/script tags')
 }
@@ -155,4 +188,7 @@ html = html.replace(
 
 const outPath = path.join(panel, 'graph.html')
 writeFileSync(outPath, html)
-console.log(`panel/graph.html: ${(html.length / 1024).toFixed(0)} KB`)
+const kb = (n) => (Buffer.byteLength(n, 'utf8') / 1024).toFixed(1)
+console.log(
+  `panel/graph.html: ${kb(html)} KB (css ${kb(css)} KB · bridge ${kb(bridgeJs)} KB · app ${kb(js)} KB · ${Object.keys(icons).length} icons)`
+)

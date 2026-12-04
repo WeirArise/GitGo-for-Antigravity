@@ -1772,5 +1772,8 @@
   "Please explain commit `{sha}` ({subject}) in repository `{repo}`: what changed, why it was done this way, and any potential impact?{files}": "リポジトリ `{repo}` のコミット `{sha}`（{subject}）について、主な変更点・意図・潜在的な影響を説明してください。{files}",
   "Please review {ref} \"{title}\" ({source} → {target} in {repo}): analyze key risks, edge cases, and merge readiness.{url}": "{ref}「{title}」（{source} → {target} / {repo}）をレビューし、主なリスク・境界条件・マージ可否を分析してください。{url}",
   "Please diagnose why CI job \"{pipeline} / {job}\" (state: {state}) failed in repository `{repo}` and propose a fix:\n\n```\n{log}\n```": "リポジトリ `{repo}` の CI ジョブ「{pipeline} / {job}」（状態: {state}）が失敗した原因を診断し、修正案を提示してください:\n\n```\n{log}\n```",
-  "Log": "ログ"
+  "Log": "ログ",
+  "Load +{n} more lines": "+{n} 行をさらに読み込む",
+  "Generated / lockfile collapsed ({n} lines)": "ロックファイル / 生成ファイルは折りたたまれました（{n} 行）",
+  "Load diff": "差分を表示"
 }

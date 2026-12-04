@@ -1,45 +1,33 @@
-// GitGo for Antigravity panel. Plain JS, zero runtime deps. Talks to worker/main.mjs through window.gitgoBridge.
+// GitGo for Antigravity panel. Modular TS core + plain JS view orchestrator. Talks to worker/main.mjs through window.gitgoBridge.
 'use strict'
 
-/* =========================================================================
-   tiny DOM helpers
-   ========================================================================= */
-/** The modifier as this keyboard writes it: ⌘ on a Mac, Ctrl+ elsewhere (both keys work everywhere). */
-const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')
-const MOD = IS_MAC ? '⌘' : 'Ctrl+'
-const $ = (sel, root = document) => root.querySelector(sel)
-
-function h(tag, props, ...children) {
-  const el = document.createElement(tag)
-  if (props) {
-    for (const [k, v] of Object.entries(props)) {
-      if (v == null || v === false) continue
-      if (k === 'class') el.className = v
-      else if (k === 'style' && typeof v === 'object') {
-        for (const [sk, sv] of Object.entries(v)) {
-          if (sk.startsWith('--')) el.style.setProperty(sk, sv)
-          else el.style[sk] = sv
-        }
-      }
-      else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v)
-      else if (k in el && typeof v !== 'string') el[k] = v
-      else el.setAttribute(k, v === true ? '' : v)
-    }
-  }
-  append(el, children)
-  return el
-}
-function append(el, children) {
-  for (const c of children.flat(Infinity)) {
-    if (c == null || c === false) continue
-    el.append(c instanceof Node ? c : document.createTextNode(String(c)))
-  }
-  return el
-}
-const clear = (el) => {
-  el.replaceChildren()
-  return el
-}
+import { IS_MAC, MOD, $, h, append, clear, store, basename, dirname, formatAgo, formatFullDate } from './js/dom.ts'
+import {
+  LANE_COLORS,
+  pickBranchFromRefs as pickBranchFromRefsCore,
+  extractMergedBranchName,
+  layoutGraphSync,
+  computeGraphWidth,
+  computeRowSignature
+} from './js/graph-layout.ts'
+import {
+  DIFF_INITIAL_LINES,
+  DIFF_CHUNK_LINES,
+  isGeneratedLockfile,
+  splitHunks,
+  parseDiff,
+  computeWordMark,
+  pairLines
+} from './js/diff-engine.ts'
+import { VIRTUAL_THRESHOLD, mountVirtualCommitList } from './js/virtual-list.ts'
+import {
+  WORKER_COMMIT_THRESHOLD,
+  WORKER_DIFF_BYTES_THRESHOLD,
+  computeLayoutAsync,
+  parseDiffAsync,
+  isComputeWorkerActive
+} from './js/compute-worker.ts'
+import { buildAiContextSummaryText, computeSyncDescriptor } from './js/ai-sync.ts'
 
 /* =========================================================================
    i18n: the t function looks the English text up in the chosen language and falls back to English.
@@ -124,26 +112,8 @@ function icon(name, size = 14) {
 const iconBtn = (name, title, onClick, extra = {}) =>
   h('button', { class: 'icon-btn', title, 'aria-label': title, onClick, ...extra }, icon(name))
 
-const basename = (p) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
-const dirname = (p) => {
-  const i = p.lastIndexOf('/')
-  return i < 0 ? '' : p.slice(0, i)
-}
-function ago(ts) {
-  const s = Date.now() / 1000 - ts
-  if (s < 60) return t('just now')
-  const units = [
-    [31536000, (n) => t('{n}y ago', { n })],
-    [2592000, (n) => t('{n}mo ago', { n })],
-    [604800, (n) => t('{n}w ago', { n })],
-    [86400, (n) => t('{n}d ago', { n })],
-    [3600, (n) => t('{n}h ago', { n })],
-    [60, (n) => t('{n}m ago', { n })]
-  ]
-  for (const [n, u] of units) if (s >= n) return u(Math.floor(s / n))
-  return ''
-}
-const fullDate = (t) => new Date(t * 1000).toLocaleString(LANG)
+const ago = (ts) => formatAgo(ts, t)
+const fullDate = (ts) => formatFullDate(ts, LANG)
 
 /* =========================================================================
    worker bridge
@@ -195,23 +165,8 @@ const call = (op, args = {}) =>
   request('git', { op, repo: state.repo, args }, NET_OPS.has(op) ? 120000 : 30000)
 
 /* =========================================================================
-   state
+   state (store imported from ./js/dom.ts)
    ========================================================================= */
-const store = {
-  get(k, d) {
-    try {
-      const v = localStorage.getItem('gitgo.' + k) ?? localStorage.getItem('gitx.' + k)
-      return v == null ? d : JSON.parse(v)
-    } catch {
-      return d
-    }
-  },
-  set(k, v) {
-    try {
-      localStorage.setItem('gitgo.' + k, JSON.stringify(v))
-    } catch {}
-  }
-}
 
 const TAB_ALIASES = {
   commit: 'changes',
@@ -1447,7 +1402,7 @@ async function tagManyModal(repos, onDone) {
   const branchItems = []
   const branchIn = h('input', { type: 'text', class: 'tm-branch-in mono', spellcheck: 'false', placeholder: 'branch' })
   const branchBox = combo(branchIn, branchItems, { empty: t('No branch by that name in these repositories') })
-  const branchSel = { disabled: false, set disabled(v) { branchIn.disabled = v } } // enabled with the pattern
+  const branchSel = { get disabled() { return branchIn.disabled }, set disabled(v) { branchIn.disabled = v } } // enabled with the pattern
   const table = h('div', { class: 'tm-table' }, h('div', { class: 'inline-skeleton', style: { margin: '12px' } }, h('span'), h('span')))
   const status = h('div', { class: 'tm-status dim' })
   const push = h('input', { type: 'checkbox', checked: prefs.push !== false })
@@ -2645,35 +2600,13 @@ function setActiveFocus(focus) {
 let _aiSyncTimer = 0
 let _lastSyncedAiCtx = ''
 function buildAiContextSummary() {
-  const st = state.status
-  if (!st || !state.repo) return ''
-  const files = st.files || []
-  const staged = files.filter((f) => !f.conflict && !f.untracked && f.x !== '.')
-  const unstaged = files.filter((f) => !f.conflict && (f.untracked || f.y !== '.'))
-  const conflicts = files.filter((f) => f.conflict)
-  const mode = modeOfTab(state.tab) || state.tab
-  const lines = [
-    `[GitGo Context]`,
-    `Repo: ${state.repo}`,
-    `Branch: ${st.branch || 'detached'} (ahead ${st.ahead || 0}, behind ${st.behind || 0}${st.upstream ? `, upstream: ${st.upstream}` : ', unpublished'})`,
-    `Active View: ${mode}/${state.tab}`,
-    `Working Tree: ${files.length} changed (${staged.length} staged, ${unstaged.length} unstaged${conflicts.length ? `, ${conflicts.length} conflicts` : ''})`
-  ]
-  if (st.state) lines.push(`Operation In Progress: ${st.state}`)
-  const f = state.activeFocus
-  if (f?.kind === 'file' && f.file) lines.push(`Inspecting File: ${f.file} (${f.staged ? 'staged' : 'unstaged'})`)
-  else if (f?.kind === 'commit' && f.commit) lines.push(`Inspecting Commit: ${f.commit.slice(0, 10)} ${f.subject || ''}`.trim())
-  else if (f?.kind === 'mr' && f.ref) lines.push(`Inspecting MR/PR: ${f.ref} ${f.title || ''}`.trim())
-  else if (f?.kind === 'job' && f.jobName) lines.push(`Inspecting CI Job: ${f.pipelineName || ''} / ${f.jobName} (${f.state || ''})`.trim())
-  if (files.length) {
-    lines.push('Changed Files:')
-    for (const item of files.slice(0, 18)) {
-      const tag = item.conflict ? 'conflict' : item.untracked ? 'untracked' : item.x !== '.' && item.y !== '.' ? 'staged+unstaged' : item.x !== '.' ? 'staged' : 'unstaged'
-      lines.push(`- [${tag}] ${item.path}`)
-    }
-    if (files.length > 18) lines.push(`… and ${files.length - 18} more files`)
-  }
-  return lines.join('\n')
+  return buildAiContextSummaryText({
+    repo: state.repo || '',
+    status: state.status || null,
+    tab: state.tab,
+    mode: modeOfTab(state.tab) || state.tab,
+    activeFocus: state.activeFocus || null
+  })
 }
 
 function scheduleAiContextSync(immediate = false) {
@@ -2756,67 +2689,15 @@ async function createSafetyCheckpoint() {
 }
 
 function getSyncDescriptor(st) {
-  const ahead = st?.ahead || 0
-  const behind = st?.behind || 0
-  const unpublished = Boolean(st && !st.upstream && st.branch)
-  if (ahead > 0 && behind > 0) {
-    return {
-      kind: 'diverged',
-      op: 'pull',
-      icon: 'swap',
-      label: t('Sync'),
-      badge: `↓${behind} ↑${ahead}`,
-      tone: 'warn',
-      title: t('Branch diverged ({behind} behind, {ahead} ahead) — click to choose rebase or merge', { behind, ahead }),
-      run: (anchor) => syncMenu(anchor)
-    }
+  const base = computeSyncDescriptor(st, t)
+  const actionMap = {
+    diverged: (anchor) => syncMenu(anchor),
+    pull: () => run('pull', {}, { success: t('Pulled') }),
+    push: () => run('push', {}, { success: t('Pushed') }),
+    publish: () => run('push', {}, { success: t('Published {branch}', { branch: st?.branch || '' }) }),
+    fetch: () => run('fetch', {}, { success: t('Fetched') })
   }
-  if (behind > 0) {
-    return {
-      kind: 'pull',
-      op: 'pull',
-      icon: 'pull',
-      label: t('Pull'),
-      badge: `↓${behind}`,
-      tone: 'pull',
-      title: behind > 1 ? t('Pull {n} commits from {upstream}', { n: behind, upstream: st.upstream || t('remote') }) : t('Pull 1 commit from {upstream}', { upstream: st.upstream || t('remote') }),
-      run: () => run('pull', {}, { success: t('Pulled') })
-    }
-  }
-  if (ahead > 0) {
-    return {
-      kind: 'push',
-      op: 'push',
-      icon: 'push',
-      label: t('Push'),
-      badge: `↑${ahead}`,
-      tone: 'push',
-      title: ahead > 1 ? t('Push {n} commits to {upstream}', { n: ahead, upstream: st.upstream || t('remote') }) : t('Push 1 commit to {upstream}', { upstream: st.upstream || t('remote') }),
-      run: () => run('push', {}, { success: t('Pushed') })
-    }
-  }
-  if (unpublished) {
-    return {
-      kind: 'publish',
-      op: 'push',
-      icon: 'push',
-      label: t('Publish'),
-      badge: '',
-      tone: 'push',
-      title: t('Publish branch {branch} to remote', { branch: st.branch }),
-      run: () => run('push', {}, { success: t('Published {branch}', { branch: st.branch }) })
-    }
-  }
-  return {
-    kind: 'fetch',
-    op: 'fetch',
-    icon: 'fetch',
-    label: t('Fetch'),
-    badge: '',
-    tone: 'idle',
-    title: t('Fetch all (prune)'),
-    run: () => run('fetch', {}, { success: t('Fetched') })
-  }
+  return { ...base, run: actionMap[base.kind] }
 }
 
 function syncMenu(anchor) {
@@ -3868,6 +3749,13 @@ async function renderView({ force = false } = {}) {
   // Views load asynchronously; when renders overlap, only the newest may land. An older one
   // (built for another tab, scope or repository) would otherwise replace it.
   const seq = ++renderSeq
+  if (state.tab !== 'history') {
+    moreObserver?.disconnect()
+    if (_activeVirtualList) {
+      _activeVirtualList.destroy()
+      _activeVirtualList = null
+    }
+  }
   let el
   try {
     el = await views[state.tab]()
@@ -4122,142 +4010,46 @@ function placeSheet(el) {
 }
 
 /* =========================================================================
-   diff rendering
+   diff rendering (pure parser & chunking helpers imported from ./js/diff-engine.ts)
    ========================================================================= */
-/** Split a unified diff into hunks, each a standalone patch (file header + one hunk). */
-function splitHunks(text) {
-  const hunks = []
-  let header = []
-  let cur = null
-  for (const line of text.split('\n')) {
-    if (line.startsWith('diff --git')) {
-      header = [line]
-      cur = null
-    } else if (line.startsWith('@@')) {
-      cur = { lines: [line], header: header.slice() }
-      hunks.push(cur)
-    } else if (cur) {
-      if (line !== '') cur.lines.push(line)
-    } else header.push(line)
-  }
-  return hunks.map((x) => [...x.header, ...x.lines].join('\n') + '\n')
-}
-
-/** Parse a unified diff into files → hunks → lines. */
-function parseDiff(text) {
-  const files = []
-  let file = null
-  let hunk = null
-  let o = 0
-  let n = 0
-  let patch = -1
-  const newFile = () => {
-    file = { path: '', oldPath: '', badges: [], hunks: [], add: 0, del: 0, binary: false }
-    files.push(file)
-    hunk = null
-  }
-  for (const line of text.split('\n')) {
-    if (line.startsWith('diff --git')) {
-      newFile()
-      const m = line.match(/^diff --git a\/(.*) b\/(.*)$/)
-      if (m) [file.oldPath, file.path] = [m[1], m[2]]
-    } else if (!file && (line.startsWith('--- ') || line.startsWith('@@'))) newFile()
-    if (!file) continue
-    if (line.startsWith('diff --git') || line.startsWith('index ')) continue
-    if (line.startsWith('--- ')) {
-      const p = line.slice(4).replace(/^a\//, '')
-      if (p !== '/dev/null' && p !== 'NUL') file.oldPath = p
-    } else if (line.startsWith('+++ ')) {
-      const p = line.slice(4).replace(/^b\//, '')
-      if (p !== '/dev/null' && p !== 'NUL') file.path = p
-      else file.path = file.oldPath
-    } else if (line.startsWith('new file')) file.badges.push('new')
-    else if (line.startsWith('deleted file')) file.badges.push('deleted')
-    else if (line.startsWith('rename from') || line.startsWith('similarity')) !file.badges.includes('renamed') && file.badges.push('renamed')
-    else if (line.startsWith('Binary files')) file.binary = true
-    else if (line.startsWith('@@')) {
-      const m = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/)
-      if (m) [o, n] = [+m[1], +m[3]]
-      hunk = { oldStart: o, newStart: n, newCount: m ? +(m[4] ?? 1) : 0, oldCount: m ? +(m[2] ?? 1) : 0, context: m ? m[5] : line, lines: [], patch: ++patch }
-      file.hunks.push(hunk)
-    } else if (hunk && line.startsWith('+')) {
-      hunk.lines.push({ k: 'add', n: n++, t: line.slice(1) })
-      file.add++
-    } else if (hunk && line.startsWith('-')) {
-      hunk.lines.push({ k: 'del', o: o++, t: line.slice(1) })
-      file.del++
-    } else if (hunk && line.startsWith(' ')) hunk.lines.push({ k: 'ctx', o: o++, n: n++, t: line.slice(1) })
-    else if (hunk && line.startsWith('\\')) hunk.lines.at(-1) && (hunk.lines.at(-1).noEol = true)
-  }
-  return files.filter((f) => f.hunks.length || f.binary || f.badges.length)
-}
-
-/** Text with the changed middle part marked, against its paired line (common prefix/suffix kept plain). */
 function markChange(text, other) {
-  if (other == null || text === other) return [text]
-  let p = 0
-  while (p < text.length && p < other.length && text[p] === other[p]) p++
-  let q = 0
-  while (q < text.length - p && q < other.length - p && text[text.length - 1 - q] === other[other.length - 1 - q]) q++
-  const mid = text.slice(p, text.length - q)
-  // a near-total rewrite reads better without marks
-  if (!mid || mid.length > text.length * 0.85) return [text]
-  return [text.slice(0, p), h('mark', null, mid), text.slice(text.length - q)]
-}
-
-/** Pair runs of removed and added lines, so each changed line can be shown against its counterpart. */
-function pairLines(lines) {
-  const out = []
-  for (let i = 0; i < lines.length; ) {
-    if (lines[i].k !== 'del') {
-      out.push({ left: lines[i].k === 'ctx' ? lines[i] : null, right: lines[i] })
-      i++
-      continue
-    }
-    const dels = []
-    while (i < lines.length && lines[i].k === 'del') dels.push(lines[i++])
-    const adds = []
-    while (i < lines.length && lines[i].k === 'add') adds.push(lines[i++])
-    for (let k = 0; k < Math.max(dels.length, adds.length); k++) out.push({ left: dels[k] || null, right: adds[k] || null, changed: true })
-  }
-  return out
+  const seg = computeWordMark(text, other)
+  return seg ? [seg.prefix, h('mark', null, seg.mid), seg.suffix] : [text]
 }
 
 /**
  * A readable diff: per file a header (+added −removed), hunks labelled by their lines, unified or
  * side by side (remembered), changed words marked, optional wrapping.
- * hunkActions: [{ label, icon, run(patch) }] on every hunk; onLine({ path, side, line, text }) makes lines clickable.
+ * Large diffs (>= 40 KB) parse off the UI thread via Web Worker (with automatic CSP fallback),
+ * lockfiles auto-collapse to a 1-line summary, and large files render progressively in 400-line chunks.
  */
 function renderDiff(text, hunkActions, { onLine, images } = {}) {
   if (!text.trim()) return h('div', { class: 'empty' }, t('No changes to show (binary or identical file)'))
-  const files = parseDiff(text)
   const patches = hunkActions?.length ? splitHunks(text) : []
   const root = h('div', { class: 'dv' })
   const body = h('div')
+  let files = []
   let mode = store.get('diffMode', 'unified')
   let wrapOn = store.get('diffWrap', false)
   const seg = h('div', { class: 'segmented' })
   const wrapBtn = h('button', { class: 'btn sm dv-wrap', title: t('Wrap long lines') }, icon('layers', 12), t('Wrap'))
+  const metaRight = h('span', { class: 'row', style: { gap: '8px', alignItems: 'center' } })
   const drawBar = () => {
     clear(seg).append(
       h('button', { class: mode === 'unified' ? 'on' : '', onClick: () => ((mode = 'unified'), store.set('diffMode', mode), draw()) }, t('Unified')),
       h('button', { class: mode === 'split' ? 'on' : '', onClick: () => ((mode = 'split'), store.set('diffMode', mode), draw()) }, t('Split'))
     )
     wrapBtn.classList.toggle('on', wrapOn)
-  }
-  wrapBtn.addEventListener('click', () => ((wrapOn = !wrapOn), store.set('diffWrap', wrapOn), draw()))
-  const total = files.reduce((t, f) => [t[0] + f.add, t[1] + f.del], [0, 0])
-  root.append(
-    h(
-      'div',
-      { class: 'dv-bar' },
-      seg,
-      wrapBtn,
-      h('span', { class: 'grow' }),
+    const total = files.reduce((acc, f) => [acc[0] + f.add, acc[1] + f.del], [0, 0])
+    append(clear(metaRight), [
       files.length > 1 && h('span', { class: 'dim' }, t('{n} files', { n: files.length })),
       files.length === 1 && !files[0].badges.includes('deleted') && h('button', { class: 'btn sm', title: t('Open {file} in the editor', { file: files[0].path }), onClick: () => openRepoFile(files[0].path) }, icon('file', 12), t('Open file')),
       h('span', { class: 'dv-count' }, h('span', { class: 'a' }, `+${total[0]}`), h('span', { class: 'd' }, `−${total[1]}`))
-    ),
+    ])
+  }
+  wrapBtn.addEventListener('click', () => ((wrapOn = !wrapOn), store.set('diffWrap', wrapOn), draw()))
+  root.append(
+    h('div', { class: 'dv-bar' }, seg, wrapBtn, h('span', { class: 'grow' }), metaRight),
     body
   )
   const cell = (ln, side, f) => {
@@ -4271,16 +4063,18 @@ function renderDiff(text, hunkActions, { onLine, images } = {}) {
     el.addEventListener('click', () => onLine({ path: f.path, side, line: side === 'old' ? ln.o : ln.n, text: ln.t }))
     return el
   }
-  // A huge file (a lockfile, generated code) shows its first lines; the rest on request.
-  const MAX_LINES = 3000
-  const expanded = new Set()
+  // Progressive chunked budget per file + automatic 1-line collapse for generated lockfiles
+  const fileBudgets = new Map()
+  const lockfileUnlocked = new Set()
   function draw() {
     drawBar()
     root.classList.toggle('dv-wrapped', wrapOn)
     root.classList.toggle('dv-split', mode === 'split')
     const frag = document.createDocumentFragment()
     for (const f of files) {
-      const showHead = files.length > 1 || !!onLine || f.badges.length > 0 // one plain file: the panel title names it
+      const lineCount = f.hunks.reduce((acc, hk) => acc + hk.lines.length, 0)
+      const collapseLock = !f.binary && isGeneratedLockfile(f.path) && !lockfileUnlocked.has(f)
+      const showHead = files.length > 1 || !!onLine || f.badges.length > 0 || collapseLock
       const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/') + 1) : ''
       if (showHead) frag.append(
         h(
@@ -4294,9 +4088,28 @@ function renderDiff(text, hunkActions, { onLine, images } = {}) {
           h('span', { class: 'dv-count' }, h('span', { class: 'a' }, `+${f.add}`), h('span', { class: 'd' }, `−${f.del}`))
         )
       )
-      if (f.binary) frag.append((images && imagePreview(f, images)) || h('div', { class: 'dv-note' }, t('Binary file: no text to compare')))
-      const lineCount = f.hunks.reduce((t, hk) => t + hk.lines.length, 0)
-      let budget = expanded.has(f) ? Infinity : MAX_LINES
+      if (f.binary) {
+        frag.append((images && imagePreview(f, images)) || h('div', { class: 'dv-note' }, t('Binary file: no text to compare')))
+        continue
+      }
+      if (collapseLock) {
+        frag.append(
+          h(
+            'div',
+            { class: 'dv-note dv-more dv-lock-collapsed' },
+            t('Generated / lockfile collapsed ({n} lines)', { n: lineCount }) + ' ',
+            h(
+              'button',
+              { class: 'btn sm', onClick: () => (lockfileUnlocked.add(f), fileBudgets.set(f, DIFF_INITIAL_LINES), draw()) },
+              t('Load diff')
+            )
+          )
+        )
+        continue
+      }
+      const limit = fileBudgets.has(f) ? fileBudgets.get(f) : DIFF_INITIAL_LINES
+      let budget = limit
+      let shown = 0
       for (const hk of f.hunks) {
         if (budget <= 0) break
         const patch = patches[hk.patch]
@@ -4313,6 +4126,7 @@ function renderDiff(text, hunkActions, { onLine, images } = {}) {
         )
         const lines = hk.lines.length > budget ? hk.lines.slice(0, budget) : hk.lines
         budget -= lines.length
+        shown += lines.length
         const pairs = pairLines(lines)
         for (const pr of pairs) {
           if (pr.changed && pr.left && pr.right) {
@@ -4347,19 +4161,37 @@ function renderDiff(text, hunkActions, { onLine, images } = {}) {
           }
         }
       }
-      if (!expanded.has(f) && lineCount > MAX_LINES)
+      if (shown < lineCount) {
+        const remain = lineCount - shown
+        const step = Math.min(DIFF_CHUNK_LINES, remain)
         frag.append(
           h(
             'div',
             { class: 'dv-note dv-more' },
-            t('Showing the first {shown} of {total} lines.', { shown: MAX_LINES, total: lineCount }) + ' ',
-            h('button', { class: 'btn sm', onClick: () => (expanded.add(f), draw()) }, t('Show all {n} lines', { n: lineCount }))
+            t('Showing the first {shown} of {total} lines.', { shown, total: lineCount }) + ' ',
+            remain > DIFF_CHUNK_LINES &&
+              h('button', { class: 'btn sm', onClick: () => (fileBudgets.set(f, limit + DIFF_CHUNK_LINES), draw()) }, t('Load +{n} more lines', { n: step })),
+            ' ',
+            h('button', { class: 'btn sm', onClick: () => (fileBudgets.set(f, Infinity), draw()) }, t('Show all {n} lines', { n: lineCount }))
           )
         )
+      }
     }
     clear(body).append(frag)
   }
-  draw()
+  if (text.length >= WORKER_DIFF_BYTES_THRESHOLD) {
+    drawBar()
+    clear(body).append(
+      h('div', { class: 'skeleton-list', style: { padding: '10px 12px' } }, Array.from({ length: 6 }, () => h('div', { class: 'skeleton-row' }, h('span', { class: 'bar' }))))
+    )
+    parseDiffAsync(text).then((parsed) => {
+      files = parsed
+      draw()
+    })
+  } else {
+    files = parseDiff(text)
+    draw()
+  }
   return root
 }
 
@@ -4841,51 +4673,22 @@ async function discard(list, fromSheet) {
 }
 
 /* =========================================================================
-   History + graph
+   History + graph (pure layout engine imported from ./js/graph-layout.ts)
    ========================================================================= */
-// 8 vibrant, high-contrast metro rail hues led by GitGo Ember Orange
-const LANE_COLORS = ['#f97316', '#10b981', '#06b6d4', '#a855f7', '#eab308', '#ec4899', '#3b82f6', '#84cc16']
 /** The graph colour each commit was drawn with, so its labels elsewhere (the details card) match. */
 const laneOfCommit = new Map()
-
-/**
- * Lay out commits as lanes, the way Git Extensions draws its graph:
- * - a branch keeps one colour from top to bottom;
- * - when a commit's parent is already on screen, its line joins that lane instead of opening a new one;
- * - gaps close by sliding lanes left, so the graph stays narrow.
- * Each row lists the line segments to draw: [fromLane, fromY, toLane, toY, colour].
- */
-function pickBranchFromRefs(refs = []) {
-  if (!Array.isArray(refs) || !refs.length) return null
-  for (const r of refs) {
-    if (r.startsWith('HEAD -> ')) return { name: r.slice(8), isHead: true, isRemote: false, isTag: false }
-  }
-  const locals = state.localNames
-  for (const r of refs) {
-    if (r === 'HEAD' || r.startsWith('tag: ')) continue
-    if (locals?.has(r)) return { name: r, isHead: false, isRemote: false, isTag: false }
-  }
-  for (const r of refs) {
-    if (r === 'HEAD' || r.startsWith('tag: ')) continue
-    const isRemote = r.includes('/') && !locals?.has(r)
-    return { name: r, isHead: false, isRemote, isTag: false }
-  }
-  for (const r of refs) {
-    if (r.startsWith('tag: ')) return { name: r.slice(5), isHead: false, isRemote: false, isTag: true }
-  }
-  return null
+let _activeVirtualList = null
+let _histLayoutSeq = 0
+if (typeof window !== 'undefined') {
+  window.__GITGO_DIAG__ = () => ({
+    workerActive: isComputeWorkerActive(),
+    virtualActive: Boolean(_activeVirtualList),
+    virtualRange: _activeVirtualList?.getRange?.() || null
+  })
 }
 
-function extractMergedBranchName(subject = '') {
-  const s = String(subject || '').trim()
-  let m = /^Merge (?:remote-tracking )?branch ['"]([^'"]+)['"]/i.exec(s)
-  if (m) return m[1]
-  m = /^Merge pull request #\d+ from [^\s/]+\/([^\s]+)/i.exec(s)
-  if (m) return m[1]
-  m = /^Merge branch ([^\s]+) into /i.exec(s)
-  if (m) return m[1]
-  return ''
-}
+const pickBranchFromRefs = (refs = []) => pickBranchFromRefsCore(refs, state.localNames)
+const layoutGraph = (commits) => layoutGraphSync(commits, state.status?.branch || '', state.localNames)
 
 function describeBranchLane(meta) {
   if (!meta) return null
@@ -4952,133 +4755,7 @@ function describeBranchLane(meta) {
   }
 }
 
-function layoutGraph(commits) {
-  let lanes = [] // [{ h: hash this lane is waiting for, c: colour index, id: laneId }]
-  let nextColor = 0
-  let nextLaneId = 1
-  const laneMeta = new Map() // laneId -> semantic branch metadata
-  const rows = []
-  for (const c of commits) {
-    const top = lanes
-    let col = top.findIndex((l) => l.h === c.hash)
-    const hadTop = col !== -1
-    const work = top.slice()
-    const picked = pickBranchFromRefs(c.refs)
-    if (!hadTop) {
-      col = work.length
-      const lid = nextLaneId++
-      const ci = nextColor++
-      work.push({ h: c.hash, c: ci, id: lid })
-      laneMeta.set(lid, {
-        id: lid,
-        name: picked?.name || (col === 0 && state.status?.branch ? state.status.branch : ''),
-        isHead: Boolean(picked?.isHead),
-        isRemote: Boolean(picked?.isRemote),
-        isTag: Boolean(picked?.isTag),
-        isMergedTrack: false,
-        mergedInto: '',
-        color: ci,
-        tipHash: c.hash,
-        tipSubject: c.subject || '',
-        tipAuthor: c.author || '',
-        tipTime: c.time || 0,
-        commits: 1
-      })
-    } else {
-      const m = laneMeta.get(work[col].id)
-      if (m) {
-        m.commits++
-        if (!m.tipHash) {
-          m.tipHash = c.hash
-          m.tipSubject = c.subject || ''
-          m.tipAuthor = c.author || ''
-          m.tipTime = c.time || 0
-        }
-        if (picked && (!m.name || (m.isRemote && !picked.isRemote) || (m.isTag && !picked.isTag) || picked.isHead)) {
-          m.name = picked.name
-          m.isHead = m.isHead || Boolean(picked.isHead)
-          m.isRemote = Boolean(picked.isRemote)
-          m.isTag = Boolean(picked.isTag)
-        }
-      }
-    }
-    const color = work[col].c
-    const laneId = work[col].id
-    const curMeta = laneMeta.get(laneId)
-    const edges = []
-    const merging = []
-    top.forEach((l, i) => {
-      if (i !== col && l.h === c.hash) merging.push(i)
-    })
-    if (hadTop) edges.push([col, 0, col, 'mid', color, laneId])
-    for (const i of merging) edges.push([i, 0, col, 'mid', top[i].c, top[i].id])
-    for (const i of merging) work[i] = null
-
-    // parents
-    const targets = [] // [laneIndexInWork, colour, laneId]
-    if (c.parents.length) {
-      const p0 = c.parents[0]
-      const k = work.findIndex((l, i) => l && i !== col && l.h === p0)
-      if (k !== -1) {
-        work[col] = null
-        targets.push([k, work[k].c, laneId])
-      } else {
-        work[col] = { h: p0, c: color, id: laneId }
-        targets.push([col, color, laneId])
-      }
-      for (const p of c.parents.slice(1)) {
-        let j = work.findIndex((l) => l && l.h === p)
-        if (j === -1) {
-          j = work.length
-          const subLid = nextLaneId++
-          const subColor = nextColor++
-          work.push({ h: p, c: subColor, id: subLid })
-          const mergedName = extractMergedBranchName(c.subject)
-          laneMeta.set(subLid, {
-            id: subLid,
-            name: mergedName,
-            isHead: false,
-            isRemote: false,
-            isTag: false,
-            isMergedTrack: true,
-            mergedInto: curMeta?.name || '',
-            color: subColor,
-            tipHash: '',
-            tipSubject: '',
-            tipAuthor: '',
-            tipTime: 0,
-            commits: 0
-          })
-        }
-        targets.push([j, work[j].c, work[j].id])
-      }
-    } else work[col] = null
-
-    // compact: lanes slide left over the gaps
-    const newIdx = []
-    const next = []
-    work.forEach((l, i) => {
-      if (l) {
-        newIdx[i] = next.length
-        next.push(l)
-      }
-    })
-    top.forEach((l, i) => {
-      if (i === col || merging.includes(i) || !work[i] || work[i] !== l) return
-      edges.push([i, 0, newIdx[i], 'bottom', l.c, l.id]) // a lane passing through (maybe shifting left)
-    })
-    for (const [t, tc, tlid] of targets) {
-      const edgeColor = t === col || tc === color ? color : tc
-      const edgeLid = t === col ? laneId : tlid
-      edges.push([col, 'mid', newIdx[t], 'bottom', edgeColor, edgeLid])
-    }
-
-    rows.push({ col, color, laneId, edges, before: top.map((l) => l.h), after: next.map((l) => l.h), lanes: Math.max(top.length, next.length, col + 1) })
-    lanes = next
-  }
-  rows.laneMeta = laneMeta
-  return rows
-}
+// layoutGraph delegated to ./js/graph-layout.ts (and ./js/compute-worker.ts for >= 250 commits)
 
 // Row height: compact (28) or comfortable (34) in the tab, chosen from the graph bar.
 let ROW_H = IN_TAB ? (store.get('density', 'compact') === 'comfortable' ? 34 : 28) : 40
@@ -5395,7 +5072,7 @@ function attachGraphLaneTooltip(listEl, rows) {
   }
 }
 /** Graph column width for a set of rows (tightened so titles sit close to the timeline without clipping). */
-const graphWidth = (rows) => 9 + (Math.min(MAX_LANES, Math.max(1, ...rows.map((r) => r.lanes))) - 1) * LANE_W + 12
+const graphWidth = (rows) => computeGraphWidth(rows, MAX_LANES, LANE_W)
 
 function wipGraphSvg(width, col = 0) {
   const cx = 9 + col * LANE_W
@@ -5554,7 +5231,7 @@ async function loadHistory(more = false) {
 const rowCache = new Map()
 // The "3m ago" text and the set of local branch names (which pills show as local) are part of the look.
 const rowSignature = (c, row, width, open, names, wipAbove, pickTag) =>
-  [c.refs.join(','), open ? 1 : 0, width, names, ago(c.time), wipAbove ? 1 : 0, pickTag || '', row ? row.color + ':' + row.col + ':' + JSON.stringify(row.edges) : '-'].join('|')
+  computeRowSignature(c, row, width, open, names, ago(c.time), wipAbove, pickTag)
 
 /** Reload the first page in the background; redraw only when something changed. */
 let reloadingHistory = false
@@ -5597,12 +5274,17 @@ async function goToHead() {
   if (!oid) return
   if (state.tab !== 'history') setTab('history')
   const gen = historyGen
-  let row = document.querySelector(`.commit-row[data-hash="${oid}"]`)
+  const findOrScroll = () => {
+    const idx = H.commits.findIndex((c) => c.hash === oid)
+    if (idx >= 0 && _activeVirtualList) _activeVirtualList.scrollToIndex(idx)
+    return document.querySelector(`.commit-row[data-hash="${oid}"]`)
+  }
+  let row = findOrScroll()
   for (let i = 0; !row && !H.done && i < 15; i++) {
     await loadHistory(true)
     if (gen !== historyGen || state.tab !== 'history') return // the list was reset or left meanwhile
     await renderView()
-    row = document.querySelector(`.commit-row[data-hash="${oid}"]`)
+    row = findOrScroll()
   }
   if (!row) return toast(t('The checked-out commit is not in the loaded history (try All branches).'), 'error')
   row.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -5617,10 +5299,11 @@ function loadMoreSentinel() {
   const more = async () => {
     if (loadingMore) return
     loadingMore = true
+    const gen = historyGen
     clear(btn).append(h('span', { class: 'spinner' }), t('Loading…'))
     try {
       await loadHistory(true)
-      await renderView()
+      if (state.tab === 'history' && gen === historyGen) await renderView()
     } finally {
       loadingMore = false
     }
@@ -5725,52 +5408,57 @@ async function viewHistory() {
     return root
   }
   // The graph is only meaningful for an unfiltered log.
-  const rows = H.search ? null : layoutGraph(H.commits)
+  // Large commit logs (>= 250 commits) compute swimlane layout off the UI thread via Web Worker (with CSP fallback).
+  _activeVirtualList?.destroy()
+  _activeVirtualList = null
+  const layoutSeq = ++_histLayoutSeq
+  const rows = H.search
+    ? null
+    : H.commits.length >= WORKER_COMMIT_THRESHOLD
+      ? await computeLayoutAsync(H.commits, state.status?.branch || '', state.localNames)
+      : layoutGraph(H.commits)
+  if (layoutSeq !== _histLayoutSeq) return root
   if (rows) rows.forEach((r, i) => laneOfCommit.set(H.commits[i].hash, r.color))
   const width = rows ? graphWidth(rows) : 8
   const list = h('div', { class: 'agy-graph-list' })
-  const frag = document.createDocumentFragment()
   const names = state.localNames ? [...state.localNames].sort().join(' ') : '' // branch names cannot hold spaces
 
   // Virtual Working Tree row at top of graph when uncommitted changes exist
   const dirtyFiles = state.status?.files || []
   const headIdx = H.commits.findIndex((c) => c.refs.some((r) => r === 'HEAD' || r.startsWith('HEAD -> ')) || (state.status?.oid && c.hash === state.status.oid))
   const showWip = !H.search && dirtyFiles.length > 0 && H.commits.length > 0
+  let wipRow = null
   if (showWip) {
     const wipCol = rows && headIdx === 0 ? rows[0].col : 0
     const stagedCount = dirtyFiles.filter((f) => f.staged).length
     const unstagedCount = dirtyFiles.filter((f) => f.unstaged || f.untracked || !f.staged).length
     const wipText = `${dirtyFiles.length} 个文件（暂存 ${stagedCount} · 未暂存 ${unstagedCount}）`
-    frag.append(
+    wipRow = h(
+      'div',
+      {
+        class: 'commit-row agy-wip-row',
+        title: '点击跳转到「提交」视图查看工作区 Diff 与暂存变更',
+        onClick: () => setTab('changes')
+      },
+      wipGraphSvg(width, wipCol),
       h(
         'div',
-        {
-          class: 'commit-row agy-wip-row',
-          title: '点击跳转到「提交」视图查看工作区 Diff 与暂存变更',
-          onClick: () => setTab('changes')
-        },
-        wipGraphSvg(width, wipCol),
+        { class: 'commit-text' },
         h(
           'div',
-          { class: 'commit-text' },
-          h(
-            'div',
-            { class: 'commit-subject' },
-            h('span', { class: 'agy-wip-pill' }, '未提交变更'),
-            h('span', { class: 's agy-wip-summary' }, wipText)
-          )
-        ),
-        h('span', { class: 'agy-wip-cta' }, '去提交 →')
-      )
+          { class: 'commit-subject' },
+          h('span', { class: 'agy-wip-pill' }, '未提交变更'),
+          h('span', { class: 's agy-wip-summary' }, wipText)
+        )
+      ),
+      h('span', { class: 'agy-wip-cta' }, '去提交 →')
     )
   }
 
   const pickTagOf = (hash) => (H.compareA?.hash === hash ? 'A' : H.compareB?.hash === hash ? 'B' : '')
-  H.commits.forEach((c, i) => {
+  const getOrBuildRow = (c, i) => {
     const wipAbove = showWip && i === 0 && headIdx === 0
     const pickTag = pickTagOf(c.hash)
-    // Rows are rebuilt only when what they show changed (lines, labels, selection): switching tabs,
-    // refreshing or loading more reuses the rest instead of rebuilding hundreds of SVG rows.
     const sig = rowSignature(c, rows && rows[i], width, H.open === c.hash, names, wipAbove, pickTag) + '|' + (H.search || '')
     const cached = rowCache.get(c.hash)
     let row = cached && cached.sig === sig ? cached.el : null
@@ -5778,13 +5466,35 @@ async function viewHistory() {
       row = buildRow(c, i, wipAbove, pickTag)
       rowCache.set(c.hash, { sig, el: row })
     }
-    row.classList.toggle('selected', H.open === c.hash) // toggleInline changes it in place
+    row.classList.toggle('selected', H.open === c.hash)
     row.classList.toggle('compare-pick', !!pickTag)
-    frag.append(row)
-    if (H.open === c.hash && !dockMode()) frag.append(inlineDetail(c))
-  })
+    return row
+  }
+
+  // Enable windowed virtual scrolling for >= 80 commits when no non-dock inline detail is expanded
+  const useVirtual = H.commits.length >= VIRTUAL_THRESHOLD && !(H.open && !dockMode())
+  if (useVirtual) {
+    const scrollHost = $('#main') || root
+    const vlist = mountVirtualCommitList({
+      listEl: list,
+      scrollEl: scrollHost,
+      total: H.commits.length,
+      rowHeight: ROW_H,
+      topNode: wipRow,
+      renderItem: (i) => getOrBuildRow(H.commits[i], i)
+    })
+    _activeVirtualList = vlist
+    requestAnimationFrame(() => list.isConnected && vlist.update(false))
+  } else {
+    const frag = document.createDocumentFragment()
+    if (wipRow) frag.append(wipRow)
+    H.commits.forEach((c, i) => {
+      frag.append(getOrBuildRow(c, i))
+      if (H.open === c.hash && !dockMode()) frag.append(inlineDetail(c))
+    })
+    list.append(frag)
+  }
   if (rowCache.size > 4000) rowCache.clear()
-  list.append(frag)
   if (rows) attachGraphLaneTooltip(list, rows)
   // a hit only in its files, hash or a branch name: say where, since nothing in the row is marked
   function matchNote(c) {

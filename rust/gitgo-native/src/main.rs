@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod daemon;
 mod json;
+mod overview;
+mod parsers;
 mod scan;
+mod sha1;
+mod snapshot;
 mod status;
 mod sync;
 
@@ -10,9 +15,14 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("daemon") => daemon::run_daemon(),
         Some("sync-workspace") => sync::run_sync_workspace(),
         Some("scan-repos") => scan::run_scan_repos(&args[1..]),
         Some("parse-status") => status::run_parse_status(),
+        Some("parse-log") => parsers::run_parse_log(),
+        Some("parse-blame") => parsers::run_parse_blame(&args[1..]),
+        Some("repo-snapshot") => snapshot::run_repo_snapshot(&args[1..]),
+        Some("repos-summary") => overview::run_repos_summary(&args[1..]),
         Some("--version") | Some("-V") | Some("version") => {
             println!(
                 "gitgo-native {} ({}-{})",
@@ -22,7 +32,9 @@ fn main() {
             );
         }
         _ => {
-            eprintln!("Usage: gitgo-native <sync-workspace|scan-repos|parse-status|--version>");
+            eprintln!(
+                "Usage: gitgo-native <daemon|sync-workspace|scan-repos|parse-status|parse-log|parse-blame|repo-snapshot|repos-summary|--version>"
+            );
             std::process::exit(2);
         }
     }
@@ -71,11 +83,14 @@ mod tests {
             "# branch.head main\0",
             "# branch.upstream origin/main\0",
             "# branch.ab +3 -1\0",
+            "# stash 2\0",
             "1 M. N... 100644 100644 100644 aaaa bbbb src/with space.rs\0",
             "2 R. N... 100644 100644 100644 aaaa bbbb R100 new name.rs\0old name.rs\0",
             "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0",
             "? untracked file.txt\0"
         );
+        let detailed = status::parse_status_detailed(raw);
+        assert_eq!(detailed.stash_count, 2);
         let st = status::parse_status(raw);
         assert_eq!(
             st.get("branch").and_then(json::JsonValue::as_str),
@@ -101,6 +116,108 @@ mod tests {
         assert_eq!(
             files[3].get("untracked"),
             Some(&json::JsonValue::Bool(true))
+        );
+    }
+
+    #[test]
+    fn parse_log_matches_git_format() {
+        let raw = concat!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x1f",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccccccccccc\x1f",
+            "Alice\x1falice@example.com\x1f1710000123\x1f",
+            "HEAD -> main, tag: v1.0.0\x1f",
+            "feat: merge \"rust\"加速\x1e\n",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\x1f\x1fBob\x1fbob@example.com\x1f1710000000\x1f\x1finit\x1e"
+        );
+        let arr = parsers::parse_log(raw);
+        let items = arr.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0]
+                .get("parents")
+                .and_then(json::JsonValue::as_array)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            items[0].get("time").and_then(json::JsonValue::as_i64),
+            Some(1_710_000_123)
+        );
+        assert_eq!(
+            items[0]
+                .get("refs")
+                .and_then(json::JsonValue::as_array)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            items[1]
+                .get("parents")
+                .and_then(json::JsonValue::as_array)
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn parse_blame_matches_porcelain_and_caps_lines() {
+        let raw = concat!(
+            "0123456789abcdef0123456789abcdef01234567 1 1 2\n",
+            "author Alice\n",
+            "author-time 1700000000\n",
+            "summary initial commit\n",
+            "boundary\n",
+            "filename src/a.rs\n",
+            "\tfn main() {}\n",
+            "0123456789abcdef0123456789abcdef01234567 2 2\n",
+            "\t// second line\n"
+        );
+        let out = parsers::parse_blame(raw, 1);
+        let lines = out
+            .get("lines")
+            .and_then(json::JsonValue::as_array)
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].get("t").and_then(json::JsonValue::as_str),
+            Some("fn main() {}")
+        );
+        let commits = out.get("commits").unwrap();
+        let c = commits
+            .get("0123456789abcdef0123456789abcdef01234567")
+            .unwrap();
+        assert_eq!(
+            c.get("author").and_then(json::JsonValue::as_str),
+            Some("Alice")
+        );
+        assert_eq!(
+            c.get("time").and_then(json::JsonValue::as_i64),
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            c.get("summary").and_then(json::JsonValue::as_str),
+            Some("initial commit")
+        );
+    }
+
+    #[test]
+    fn daemon_handles_ping_and_errors() {
+        let req = json::parse_json(r#"{"id":7,"op":"ping"}"#).unwrap();
+        let resp = daemon::handle_request(&req);
+        assert_eq!(resp.get("id").and_then(json::JsonValue::as_i64), Some(7));
+        assert_eq!(
+            resp.get("ok").and_then(json::JsonValue::as_bool),
+            Some(true)
+        );
+
+        let bad = json::parse_json(r#"{"id":8,"op":"does-not-exist"}"#).unwrap();
+        let err_resp = daemon::handle_request(&bad);
+        assert_eq!(
+            err_resp.get("ok").and_then(json::JsonValue::as_bool),
+            Some(false)
         );
     }
 }

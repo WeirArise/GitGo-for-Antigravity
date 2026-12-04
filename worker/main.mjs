@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collect as collectProc, commandLine, currentHost, fsx, hostKey, hpath, inRepo, isLocator, locator, onHost, parseLocator, remote, findRepos, setDestinationResolver, sshDestination, sshConfigAlias, sshConfigAliases, sshResolve, toLocator } from './hosts.mjs'
+import { nativeBinaryPath, nativeRepoBlame, nativeRepoLog, nativeRepoSnapshot, nativeReposSummary } from './native-bridge.mjs'
 
 // Orca starts workers with a minimal environment. git (global config, credential helpers) and
 // the Orca CLI need the usual user folders, so fill in whatever is missing.
@@ -513,10 +514,38 @@ function parseStatus(raw) {
 
 const STATUS_MAX = 3000
 async function status(repo, { untracked = 'all' } = {}) {
-  // One git process: --show-stash adds "# stash <n>" to the header (git 2.35+).
+  const mode = untracked === 'normal' ? 'normal' : 'all'
+  // Fast path for local repositories: one persistent Rust daemon IPC runs status + rev-parse +
+  // for-each-ref SHA-1 + direct .git/ marks in parallel with OS threads.
+  if (!currentHost() && !isLocator(repo)) {
+    const snap = await nativeRepoSnapshot(repo, mode)
+    if (snap) {
+      const k = hostKey(repo)
+      if (!repoPaths.has(k) && snap.gitDir && snap.toplevel) {
+        repoPaths.set(k, Promise.resolve({ gitDir: snap.gitDir, toplevel: snap.toplevel }))
+      }
+      const sides = snap.state ? await stateSides(repo, snap.gitDir, snap.state, snap.branch).catch(() => null) : null
+      return {
+        branch: snap.branch,
+        oid: snap.oid,
+        upstream: snap.upstream,
+        ahead: snap.ahead,
+        behind: snap.behind,
+        files: snap.files,
+        filesTotal: snap.filesTotal,
+        state: snap.state,
+        stashCount: snap.stashCount,
+        toplevel: toLocator(snap.toplevel),
+        bisect: snap.bisect,
+        refsSig: snap.refsSig,
+        sides
+      }
+    }
+  }
+  // Fallback (or SSH remote host): one git process; --show-stash adds "# stash <n>" to the header (git 2.35+).
   const run = (u) => git(repo, ['status', '--porcelain=v2', '--branch', '--show-stash', '-z', `--untracked-files=${u}`])
   const [first, marks, { gitDir: d, toplevel }, refsSig] = await Promise.all([
-    run(untracked === 'normal' ? 'normal' : 'all').catch((e) => (/too large/.test(e.message) ? null : Promise.reject(e))),
+    run(mode).catch((e) => (/too large/.test(e.message) ? null : Promise.reject(e))),
     gitDirMarks(repo),
     paths(repo),
     refsFingerprint(repo).catch(() => '') // any branch, tag or remote moving changes this
@@ -678,6 +707,10 @@ async function logUncached(repo, { all = false, limit = 200, skip = 0, search = 
   args.push('--')
   if (file) args.push(String(file))
   else if (q && mode === 'file') args.push(`*${q}*`)
+  if (!currentHost() && !isLocator(repo)) {
+    const parsed = await nativeRepoLog(repo, args)
+    if (parsed) return parsed
+  }
   let raw
   try {
     raw = await git(repo, args)
@@ -1534,6 +1567,25 @@ async function testForgeConnection(input = {}) {
  * The service of a remote. A host named neither github nor gitlab is GitHub Enterprise when
  * `git config gitcontrol.provider github` says so or gh is signed in to it; otherwise GitLab.
  */
+async function resolveRemoteWhereFromUrl(rawUrl, providerConfig = '') {
+  if (!rawUrl) return null
+  const where = parseRemote(rawUrl)
+  if (!where) return null
+  const isSsh = !/^https?:\/\//i.test(rawUrl)
+  const saved = await findSavedForge(where)
+  if (saved) {
+    where.kind = saved.provider
+    where.protocol = saved.protocol
+    if (isSsh && saved.host.includes(':')) where.host = saved.host
+    where.web = `${where.protocol}://${where.host}/${where.path}`
+    return where
+  }
+  const set = String(providerConfig || '').trim().toLowerCase()
+  if (FORGES.includes(set)) where.kind = set
+  else if (!process.env.GITX_API_KIND && !/github|gitlab|bitbucket/i.test(where.hostname) && (await cliSignedIn('github', where.host))) where.kind = 'github'
+  return where
+}
+
 async function remoteWhere(repo, remote) {
   const rawUrl = (await git(repo, ['remote', 'get-url', remote])).trim()
   const where = parseRemote(rawUrl)
@@ -3005,9 +3057,8 @@ function scanForRepos(roots) {
   const validRoots = (roots || []).filter((r) => r && existsSync(r)).map((r) => path.resolve(r))
   if (!validRoots.length) return []
   try {
-    const ext = process.platform === 'win32' ? '.exe' : ''
-    const nativeBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'native', `gitgo-native-${process.platform}-${process.arch}${ext}`)
-    if (existsSync(nativeBin)) {
+    const nativeBin = nativeBinaryPath()
+    if (nativeBin) {
       const out = execFileSync(nativeBin, ['scan-repos', '--max-depth=2', '--limit=200', ...validRoots], {
         encoding: 'utf8',
         timeout: 3000,
@@ -3277,32 +3328,73 @@ async function reposOverview(workspaces, scan, { servers = true } = {}) {
     for (const x of (await serverRepos({ wait: 0 }).catch(() => ({ repos: [] }))).repos)
       if (!rows.has(key(x.path))) rows.set(key(x.path), { path: x.path, name: x.name, workspace: '', main: true, source: 'server', ...onServer(x) })
   const list = [...rows.values()]
-  // each row's git runs where the repo is: this computer or its server (the server's shared ssh connection)
-  await pool(list, 4, (r) => inRepo(r.path, async (rp) => {
-    try {
-      const st = await status(rp, { untracked: 'normal' })
-      Object.assign(r, {
-        toplevel: st.toplevel,
-        branch: st.branch,
-        detached: !st.branch,
-        oid: (st.oid || '').slice(0, 7),
-        upstream: st.upstream,
-        ahead: st.ahead,
-        behind: st.behind,
-        changes: st.filesTotal ?? st.files.length,
-        conflicts: st.files.filter((f) => f.conflict).length,
-        state: st.state || null,
-        stashes: st.stashCount || 0
+  const probeRowJs = (r) =>
+    inRepo(r.path, async (rp) => {
+      try {
+        const st = await status(rp, { untracked: 'normal' })
+        Object.assign(r, {
+          toplevel: st.toplevel,
+          branch: st.branch,
+          detached: !st.branch,
+          oid: (st.oid || '').slice(0, 7),
+          upstream: st.upstream,
+          ahead: st.ahead,
+          behind: st.behind,
+          changes: st.filesTotal ?? st.files.length,
+          conflicts: st.files.filter((f) => f.conflict).length,
+          state: st.state || null,
+          stashes: st.stashCount || 0
+        })
+        const where = await repoWhere(rp)
+        if (where) Object.assign(r, { remote: where.path, remoteHost: where.host })
+        // the newest tag (by when it was made), shown on the row
+        const t = (await gitOnce(rp, ['for-each-ref', 'refs/tags', '--sort=-creatordate', '--count=1', '--format=%(refname:short)%09%(creatordate:unix)'], { timeout: 8000 }).catch(() => '')).trim()
+        if (t) [r.tag, r.tagAt] = [t.split('	')[0], +t.split('	')[1] || null]
+      } catch (e) {
+        r.error = String(e.message || e).split('\n')[0].slice(0, 200)
+      }
+    })
+  // Fast parallel multi-repo batch probing for local repositories via persistent Rust daemon;
+  // remote SSH repositories continue on their shared SSH connections.
+  const localRows = list.filter((r) => !isLocator(r.path))
+  const remoteRows = list.filter((r) => isLocator(r.path))
+  const localSummaries = localRows.length ? await nativeReposSummary(localRows.map((r) => r.path)) : []
+  if (localSummaries && localSummaries.length === localRows.length) {
+    await Promise.all(
+      localRows.map(async (r, idx) => {
+        const sum = localSummaries[idx]
+        if (!sum || !sum.ok) {
+          r.error = (sum?.error || 'failed to inspect repository').slice(0, 200)
+          return
+        }
+        Object.assign(r, {
+          toplevel: sum.toplevel,
+          branch: sum.branch,
+          detached: sum.detached,
+          oid: sum.oid,
+          upstream: sum.upstream,
+          ahead: sum.ahead,
+          behind: sum.behind,
+          changes: sum.changes,
+          conflicts: sum.conflicts,
+          state: sum.state || null,
+          stashes: sum.stashes || 0
+        })
+        if (sum.tag) {
+          r.tag = sum.tag
+          r.tagAt = sum.tagAt ?? null
+        }
+        if (sum.remoteUrl) {
+          const where = await resolveRemoteWhereFromUrl(sum.remoteUrl, sum.providerConfig || '').catch(() => null)
+          if (where) Object.assign(r, { remote: where.path, remoteHost: where.host })
+        }
       })
-      const where = await repoWhere(rp)
-      if (where) Object.assign(r, { remote: where.path, remoteHost: where.host })
-      // the newest tag (by when it was made), shown on the row
-      const t = (await gitOnce(rp, ['for-each-ref', 'refs/tags', '--sort=-creatordate', '--count=1', '--format=%(refname:short)%09%(creatordate:unix)'], { timeout: 8000 }).catch(() => '')).trim()
-      if (t) [r.tag, r.tagAt] = [t.split('	')[0], +t.split('	')[1] || null]
-    } catch (e) {
-      r.error = String(e.message || e).split('\n')[0].slice(0, 200)
-    }
-  }))
+    )
+    if (remoteRows.length) await pool(remoteRows, 4, probeRowJs)
+  } else {
+    // Fallback when native binary is unavailable or disabled
+    await pool(list, 4, probeRowJs)
+  }
   // one row per folder git knows (two workspaces of the same folder are one repo)
   const seen = new Set()
   const out = list.filter((r) => !r.toplevel || (seen.has(key(r.toplevel)) ? false : seen.add(key(r.toplevel))))
@@ -4758,9 +4850,15 @@ const ops = {
   },
 
   blame: async (r, a) => {
+    const rev = a.rev ? req(a.rev, 'revision') : ''
+    const file = String(a.file)
+    if (!currentHost() && !isLocator(r)) {
+      const parsed = await nativeRepoBlame(r, file, rev, 20000)
+      if (parsed) return parsed
+    }
     const args = ['blame', '--porcelain']
-    if (a.rev) args.push(req(a.rev, 'revision'))
-    args.push('--', String(a.file))
+    if (rev) args.push(rev)
+    args.push('--', file)
     const raw = await git(r, args)
     const meta = {}
     const lines = []

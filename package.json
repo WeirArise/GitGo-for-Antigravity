@@ -6,6 +6,8 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "build:native": "node tools/build-native.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --test tools/test-unit.mjs",
     "test:parity": "node tools/test-parity.mjs"
   },
   "dependencies": {
@@ -15,6 +17,8 @@
   },
   "devDependencies": {
     "@ant-design/icons-svg": "^4.6.0",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "lightningcss": "^1.33.0",
+    "typescript": "^7.0.2"
   }
 }

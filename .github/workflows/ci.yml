@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -24,11 +24,15 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install dependencies & build UI
+      - name: Install dependencies, typecheck, unit tests & build UI
         run: |
           npm install
+          npm run typecheck
+          npm run test:unit
           node --check server/mcp-server.mjs
           node --check worker/main.mjs
+          node --check worker/hosts.mjs
+          node --check worker/native-bridge.mjs
           node --check hooks/sync-workspace.mjs
           npm run build
 

@@ -51,8 +51,8 @@ pub fn is_ephemeral_or_plugin_dir(dir: &Path) -> bool {
 
     let mut roots: Vec<PathBuf> = vec![
         resolve_path(&env::temp_dir().to_string_lossy()),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/private/tmp"),
+        resolve_path("/tmp"),
+        resolve_path("/private/tmp"),
     ];
     if let Ok(canon) = fs::canonicalize(env::temp_dir()) {
         roots.push(canon);

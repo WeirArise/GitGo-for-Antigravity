@@ -7,6 +7,14 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body class="wide agy-focusing" style="--load-p: 0.12">
+    <svg class="gg-svg-defs" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="ggBrandGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#fb923c" />
+          <stop offset="100%" stop-color="#ea580c" />
+        </linearGradient>
+      </defs>
+    </svg>
     <div id="agyProgress" class="agy-progress" aria-hidden="true"></div>
     <div id="agyDuoStage" class="agy-duo-stage">
       <div id="agyDuoHorizon" class="agy-duo-horizon" aria-hidden="true">
@@ -19,12 +27,6 @@
         <aside id="gitgoRail" class="gitgo-rail" aria-label="GitGo 导航">
           <button id="gitgoBrandBtn" class="gitgo-brand-btn" title="仓库概览">
             <svg class="gitgo-mark" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-              <defs>
-                <linearGradient id="ggBrandGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#fb923c" />
-                  <stop offset="100%" stop-color="#ea580c" />
-                </linearGradient>
-              </defs>
               <rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGrad)" />
               <circle cx="16" cy="11.2" r="2.2" fill="#fff" />
               <circle cx="13" cy="20.2" r="2" fill="#fff" />
@@ -46,7 +48,7 @@
           <header class="gitgo-topbar">
             <div class="gitgo-crumb">
               <button type="button" class="rov-nav-btn" id="rovNavBtn" title="仓库概览">
-                <span class="rov-nav-grid" id="rovNavIcon"></span><span class="rov-nav-brand" aria-hidden="true"><svg class="gitgo-mark" width="20" height="20" viewBox="0 0 32 32"><defs><linearGradient id="ggBrandGradSm" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fb923c" /><stop offset="100%" stop-color="#ea580c" /></linearGradient></defs><rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGradSm)" /><circle cx="16" cy="11.2" r="2.2" fill="#fff" /><circle cx="13" cy="20.2" r="2" fill="#fff" /><circle cx="20.5" cy="18" r="2" fill="#fff" /><path d="M16 13.4V17.4M16 14.4L19.1 17M16 16.4L13.9 18.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" /></svg></span><span class="rov-nav-lbl" id="rovNavLabel">仓库概览</span>
+                <span class="rov-nav-grid" id="rovNavIcon"></span><span class="rov-nav-brand" aria-hidden="true"><svg class="gitgo-mark" width="20" height="20" viewBox="0 0 32 32"><rect x="4.5" y="4.5" width="23" height="23" rx="6.5" transform="rotate(45 16 16)" fill="url(#ggBrandGrad)" /><circle cx="16" cy="11.2" r="2.2" fill="#fff" /><circle cx="13" cy="20.2" r="2" fill="#fff" /><circle cx="20.5" cy="18" r="2" fill="#fff" /><path d="M16 13.4V17.4M16 14.4L19.1 17M16 16.4L13.9 18.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round" /></svg></span><span class="rov-nav-lbl" id="rovNavLabel">仓库概览</span>
               </button>
               <div class="repo-line">
                 <button class="repo-btn grow" id="repoBtn" title="切换仓库">

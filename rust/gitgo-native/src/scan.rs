@@ -130,38 +130,20 @@ pub fn read_mtime_ms(repo: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-pub fn run_scan_repos(args: &[String]) {
-    let mut max_depth: usize = 2;
-    let mut limit: usize = 200;
-    let mut with_meta = false;
-    let mut roots: Vec<String> = Vec::new();
-
-    for arg in args {
-        if let Some(v) = arg.strip_prefix("--max-depth=") {
-            if let Ok(n) = v.parse::<usize>() {
-                max_depth = n;
-            }
-        } else if let Some(v) = arg.strip_prefix("--limit=") {
-            if let Ok(n) = v.parse::<usize>() {
-                limit = n;
-            }
-        } else if arg == "--meta" {
-            with_meta = true;
-        } else {
-            roots.push(arg.clone());
-        }
-    }
-
-    let repos = scan_for_repos(&roots, max_depth, limit);
+pub fn scan_repos_json(
+    roots: &[String],
+    max_depth: usize,
+    limit: usize,
+    with_meta: bool,
+) -> JsonValue {
+    let repos = scan_for_repos(roots, max_depth, limit);
     if !with_meta {
-        let out = JsonValue::Array(
+        return JsonValue::Array(
             repos
                 .into_iter()
                 .map(|p| JsonValue::Str(p.to_string_lossy().into_owned()))
                 .collect(),
         );
-        println!("{}", out.to_json_string(false));
-        return;
     }
 
     let mut items: Vec<(i64, JsonValue)> = repos
@@ -187,6 +169,31 @@ pub fn run_scan_repos(args: &[String]) {
         })
         .collect();
     items.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let out = JsonValue::Array(items.into_iter().map(|(_, v)| v).collect());
+    JsonValue::Array(items.into_iter().map(|(_, v)| v).collect())
+}
+
+pub fn run_scan_repos(args: &[String]) {
+    let mut max_depth: usize = 2;
+    let mut limit: usize = 200;
+    let mut with_meta = false;
+    let mut roots: Vec<String> = Vec::new();
+
+    for arg in args {
+        if let Some(v) = arg.strip_prefix("--max-depth=") {
+            if let Ok(n) = v.parse::<usize>() {
+                max_depth = n;
+            }
+        } else if let Some(v) = arg.strip_prefix("--limit=") {
+            if let Ok(n) = v.parse::<usize>() {
+                limit = n;
+            }
+        } else if arg == "--meta" {
+            with_meta = true;
+        } else {
+            roots.push(arg.clone());
+        }
+    }
+
+    let out = scan_repos_json(&roots, max_depth, limit, with_meta);
     println!("{}", out.to_json_string(false));
 }

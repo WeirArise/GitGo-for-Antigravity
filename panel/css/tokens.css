@@ -1,0 +1,55 @@
+/* Layer 1: Theme Tokens & Keyframe Animations */
+
+:root { --bg: var(--color-background-primary, #121316); --fg: var(--color-text-primary, #eceef2); --danger: var(--color-text-danger, #f43f5e); --radius: 10px; --r-sm: 8px; --r-xs: 5px; --raised: color-mix(in srgb, var(--fg) 3.5%, var(--bg)); --card: color-mix(in srgb, var(--fg) 6%, var(--bg)); --card-hi: color-mix(in srgb, var(--fg) 10%, var(--bg)); --line: color-mix(in srgb, var(--fg) 9.5%, var(--bg)); --line-hi: color-mix(in srgb, var(--fg) 17%, var(--bg)); --t1: color-mix(in srgb, var(--fg) 93%, var(--bg)); --t2: color-mix(in srgb, var(--fg) 62%, var(--bg)); --t3: color-mix(in srgb, var(--fg) 42%, var(--bg)); --ren: #f97316; --add: #22c55e; --del: #f43f5e; --mod: #f59e0b; --info: #06b6d4; --hover: color-mix(in srgb, var(--fg) 5%, transparent); --press: color-mix(in srgb, var(--fg) 9%, transparent); --sel: color-mix(in srgb, var(--ren) 14%, transparent); --focus: 0 0 0 2px color-mix(in srgb, var(--ren) 48%, transparent); --focus-color: color-mix(in srgb, var(--ren) 82%, var(--fg)); /* stacking: drawer < dialogs < a confirm over a dialog < menus (they open from dialogs too) < toasts */
+  --z-backdrop: 44; --z-drawer: 45; --z-overlay: 55; --z-overlay-stacked: 56; --z-menu: 57; --z-toast: 60; --shadow: 0 12px 32px rgba(0, 0, 0, .38), 0 2px 8px rgba(0, 0, 0, .22); --ease: cubic-bezier(.2, .8, .2, 1); --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace; color-scheme: dark; }
+html.light { --bg: var(--color-background-primary, #f6f7f9); --fg: var(--color-text-primary, #17191e); --t1: color-mix(in srgb, var(--fg) 92%, var(--bg)); --t2: color-mix(in srgb, var(--fg) 60%, var(--bg)); --t3: color-mix(in srgb, var(--fg) 44%, var(--bg)); --raised: color-mix(in srgb, var(--fg) 2.5%, var(--bg)); --card: color-mix(in srgb, var(--fg) 4.5%, var(--bg)); --card-hi: color-mix(in srgb, var(--fg) 8%, var(--bg)); --ren: #ea580c; --add: #15803d; --del: #be123c; --mod: #b45309; --info: #0e7490; --shadow: 0 10px 28px rgba(15, 20, 30, .12), 0 2px 6px rgba(15, 20, 30, .06); color-scheme: light; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes viewIn { from { opacity: 0; transform: translateY(4px); } }
+@keyframes flash { 0%, 40% { background: color-mix(in srgb, var(--ren) 28%, transparent); } }
+@keyframes inlineIn { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes sheetIn { from { opacity: 0; transform: translateX(14px); } }
+@keyframes pop { from { opacity: 0; transform: translateY(-3px) scale(.99); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes dialogIn { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } }
+@keyframes load { from { left: -30%; } to { left: 100%; } }
+@keyframes aiDot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+@keyframes skelIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tbSpin { to { transform: rotate(360deg); } }
+@keyframes tbDown { 0%, 100% { transform: translateY(-2px); } 50% { transform: translateY(2px); } }
+@keyframes tbUp { 0%, 100% { transform: translateY(2px); } 50% { transform: translateY(-2px); } }
+@keyframes tbPulse { 50% { transform: scale(.82); opacity: .6; } }
+@keyframes tbBar { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes tbPop { 0% { transform: scale(.6); } 70% { transform: scale(1.18); } }
+@keyframes tbDown { 0%, 100% { transform: translateY(-1.5px); } 50% { transform: translateY(1.5px); } }
+@keyframes tbUp { 0%, 100% { transform: translateY(1.5px); } 50% { transform: translateY(-1.5px); } }
+@keyframes rv-pop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.12) } 100% { transform: scale(1); opacity: 1 } }
+@keyframes rv-shake { 0%, 100% { transform: translateX(0) } 20%, 60% { transform: translateX(-4px) } 40%, 80% { transform: translateX(4px) } }
+@keyframes rv-up { from { transform: translateY(100%); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes rv-approved { 0% { background: color-mix(in srgb, var(--add) 28%, transparent); } 60% { background: color-mix(in srgb, var(--mod) 16%, transparent); } 100% { background: transparent; } }
+@keyframes rovIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes ggNudgeL {
+  0%, 100% { transform: translateX(0); opacity: .55; }
+  50% { transform: translateX(-4px); opacity: 1; }
+}
+@keyframes ggNudgeR {
+  0%, 100% { transform: translateX(0); opacity: .55; }
+  50% { transform: translateX(4px); opacity: 1; }
+}
+@keyframes ggDockRise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ggModalIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ggSheetIn {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes ggMenuIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

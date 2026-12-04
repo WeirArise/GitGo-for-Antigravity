@@ -1,0 +1,93 @@
+/* Layer 7: Responsive & Aux-Pane Adaptations, Performance Containment & Accessibility Guards */
+
+.hidden { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001s !important; transition-duration: .001s !important; }
+}
+@media (max-width: 820px) {
+  body.side-open #side { transform: none; }
+  body.side-open .side-backdrop { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-skel span, .ai-dots i { animation: none; }
+}
+.pp-me.hidden { display: inline; visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .toolbar .icon-btn.working svg, .toolbar .icon-btn.done svg, .toolbar .icon-btn.working::after { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip { transition: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar-row .bar, .skeleton-chip { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .review-row, .rv-bulk.on, .rv-result, .rv-shake { animation: none !important; transition: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rov-list .rov-row, .rov-tile { animation: none; transition: none; }
+}
+.server-row.hidden-server .server-name { color: var(--t3); font-weight: 500; }
+.combo-list[hidden] { display: none; }
+.host-badge[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .agy-progress { display: none; }
+  body.agy-focusing .agy-duo-surface > header,
+  body.agy-focusing .agy-duo-surface > #banner,
+  body.agy-focusing .agy-duo-surface > .wide-body,
+  body.agy-focusing-main #main,
+  body.agy-duo-active .agy-duo-surface { opacity: 1 !important; filter: none !important; transform: none !important; transition: none !important; }
+  body.agy-duo-active .agy-duo-veil,
+  body.agy-duo-active .agy-duo-horizon { display: none !important; }
+}
+@media (max-width: 860px) {
+  body.side-open .gitgo-shell-main #side { transform: none; }
+}
+.gitgo-min-guard[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .gitgo-min-arrow.left,
+  .gitgo-min-arrow.right { animation: none; }
+}
+.gg-batch-dock[hidden] { display: none; }
+.gg-sec-wrap[hidden] { display: none !important; }
+body.gg-narrow .gitgo-crumb .repo-line { max-width: 190px; }
+body.gg-narrow .gitgo-rail { display: none !important; }
+body.gg-narrow .gitgo-shell-main .wide-body { grid-template-columns: 1fr; }
+body.gg-narrow .gitgo-shell-main #side { display: block; position: fixed; top: 0; bottom: 0; left: 0; z-index: var(--z-drawer); width: min(272px, 84vw); transform: translateX(-105%); transition: transform .22s var(--ease); box-shadow: var(--shadow); }
+body.gg-narrow.side-open .gitgo-shell-main #side { transform: none; }
+.gg-mode-bar[hidden] { display: none !important; }
+body.gg-narrow .gitgo-crumb .rov-nav-btn { width: 30px; height: 30px; padding: 0; border-radius: 9px; border: 1px solid transparent; background: transparent; transition: background-color .16s ease, border-color .16s ease, transform .1s ease, box-shadow .16s ease; }
+body.gg-narrow .gitgo-crumb .rov-nav-btn:hover { border-color: color-mix(in srgb, var(--ren) 42%, transparent); background-color: color-mix(in srgb, var(--ren) 12%, var(--card)); }
+body.gg-narrow .gitgo-crumb .rov-nav-btn:active { transform: scale(.94); }
+body.gg-narrow .gitgo-crumb .rov-nav-btn.on { border-color: color-mix(in srgb, var(--ren) 55%, transparent); background-color: color-mix(in srgb, var(--ren) 16%, var(--card)); box-shadow: 0 0 10px color-mix(in srgb, var(--ren) 22%, transparent); }
+body.gg-narrow .gitgo-crumb .rov-nav-grid,
+body.gg-narrow .gitgo-crumb .rov-nav-lbl { display: none !important; }
+body.gg-narrow .gitgo-crumb .rov-nav-brand { display: inline-flex; }
+.gitgo-brand-btn:hover,
+body.gg-narrow .gitgo-crumb .rov-nav-btn:hover,
+.gitgo-util-dock .tb-util:hover:not(:disabled),
+.gg-mode-utils .gg-mode-ico:hover:not(:disabled),
+nav.tabs.gitgo-rail-nav .tab:hover,
+.gitgo-rail-foot .side-toggle:hover:not(:disabled),
+.gitgo-rail-meta .gitgo-rail-action:hover:not(:disabled) { background-image: radial-gradient(
+    circle 26px at var(--mx, 50%) var(--my, 50%),
+    color-mix(in srgb, var(--ren) 20%, transparent),
+    transparent 74%
+  ); }
+@media (prefers-reduced-motion: reduce) {
+  .gitgo-brand-btn:hover,
+  body.gg-narrow .gitgo-crumb .rov-nav-btn:hover,
+  .gitgo-util-dock .tb-util:hover:not(:disabled),
+  .gg-mode-utils .gg-mode-ico:hover:not(:disabled),
+  nav.tabs.gitgo-rail-nav .tab:hover,
+  .gitgo-rail-foot .side-toggle:hover:not(:disabled),
+  .gitgo-rail-meta .gitgo-rail-action:hover:not(:disabled) { background-image: none !important; }
+}
+/* Stage 1 Rendering & Memory Optimization: skip off-screen layout/paint on long lists */
+.commit-row { content-visibility: auto; contain-intrinsic-size: auto 34px; contain: layout style; }
+.gg-chg-file { content-visibility: auto; contain-intrinsic-size: auto 32px; contain: layout style; }
+.review-row { content-visibility: auto; contain-intrinsic-size: auto 68px; contain: layout style; }
+.pipe-row { content-visibility: auto; contain-intrinsic-size: auto 64px; contain: layout style; }
+.gg-stash-card, .gg-wt-card { content-visibility: auto; contain-intrinsic-size: auto 56px; contain: layout style; }
+/* Hidden shared SVG gradient definitions kept mounted regardless of rail visibility */
+.gg-svg-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }

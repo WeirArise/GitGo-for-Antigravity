@@ -1772,5 +1772,8 @@
   "Please explain commit `{sha}` ({subject}) in repository `{repo}`: what changed, why it was done this way, and any potential impact?{files}": "请解释仓库 `{repo}` 的提交 `{sha}`（{subject}）：它做了哪些核心改动、为什么这样改，以及有哪些潜在影响？{files}",
   "Please review {ref} \"{title}\" ({source} → {target} in {repo}): analyze key risks, edge cases, and merge readiness.{url}": "请审阅 {ref}「{title}」（分支 {source} → {target}，仓库 {repo}）：分析核心改动风险、边界条件与合并建议。{url}",
   "Please diagnose why CI job \"{pipeline} / {job}\" (state: {state}) failed in repository `{repo}` and propose a fix:\n\n```\n{log}\n```": "请帮我排查仓库 `{repo}` 的 CI 流水线任务「{pipeline} / {job}」（状态：{state}）的失败原因并给出修复方案：\n\n```\n{log}\n```",
-  "Log": "日志"
+  "Log": "日志",
+  "Load +{n} more lines": "继续加载 +{n} 行",
+  "Generated / lockfile collapsed ({n} lines)": "锁文件 / 生成文件已折叠（共 {n} 行）",
+  "Load diff": "展开 Diff"
 }
