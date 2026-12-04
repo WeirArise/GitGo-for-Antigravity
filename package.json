@@ -8,6 +8,8 @@
     "build:native": "node tools/build-native.mjs",
     "typecheck": "tsc --noEmit",
     "test:unit": "node --test tools/test-unit.mjs",
+    "test:integration": "node --test tools/test-integration.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include='server/*.mjs' tools/test-integration.mjs",
     "test:parity": "node tools/test-parity.mjs"
   },
   "dependencies": {

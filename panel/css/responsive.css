@@ -83,8 +83,7 @@ nav.tabs.gitgo-rail-nav .tab:hover,
   .gitgo-rail-foot .side-toggle:hover:not(:disabled),
   .gitgo-rail-meta .gitgo-rail-action:hover:not(:disabled) { background-image: none !important; }
 }
-/* Stage 1 Rendering & Memory Optimization: skip off-screen layout/paint on long lists */
-.commit-row { content-visibility: auto; contain-intrinsic-size: auto 34px; contain: layout style; }
+/* Stage 1 Rendering & Memory Optimization: skip off-screen layout/paint on non-virtual long lists */
 .gg-chg-file { content-visibility: auto; contain-intrinsic-size: auto 32px; contain: layout style; }
 .review-row { content-visibility: auto; contain-intrinsic-size: auto 68px; contain: layout style; }
 .pipe-row { content-visibility: auto; contain-intrinsic-size: auto 64px; contain: layout style; }

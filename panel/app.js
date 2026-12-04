@@ -3787,6 +3787,7 @@ async function renderView({ force = false } = {}) {
   if (state.sheets.length) placeSheet(state.sheets[state.sheets.length - 1].el)
   main.scrollTop = keepScroll
   applyViewRestore()
+  if (state.tab === 'history' && _activeVirtualList) _activeVirtualList.update(true)
 }
 /** Once the remembered tab has its content: scroll back and reopen the commit that was open. */
 function applyViewRestore() {
@@ -5599,6 +5600,12 @@ async function commitDetails(hash) {
 
 function toggleInline(c, row) {
   const H = state.history
+  if (_activeVirtualList) {
+    H.open = H.open === c.hash ? null : c.hash
+    viewMem.set({ open: H.open })
+    renderView()
+    return
+  }
   const list = row.parentElement
   list.querySelector('.commit-inline')?.remove()
   list.querySelector('.commit-row.selected')?.classList.remove('selected')

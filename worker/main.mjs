@@ -1271,10 +1271,7 @@ async function listAgyModels() {
   })()
   return agyModelsInFlight
 }
-// Background lazy warm-up after boot so Settings has models ready with 0ms wait
-setTimeout(() => {
-  if (getAiAvailabilityFast().agy) listAgyModels().catch(() => {})
-}, 1800)
+// Background lazy warm-up is triggered inside activate() so importing worker/main.mjs stays side-effect free.
 
 async function uiLangIsZh() {
   const l = (await storageGet('ui.lang').catch(() => null)) || 'zh-CN'
@@ -5267,6 +5264,7 @@ Click to open Git Control`
       barDelay = changed ? 4000 : Math.min(15_000, Math.round(barDelay * 1.5))
       scheduleBar()
     }, barDelay)
+    barTimer?.unref?.()
   }
   updateStatusBar()
   scheduleBar()
@@ -5491,7 +5489,7 @@ Click to open Git Control`
       }).catch((e) => {
         orca.log(`status bar: ${e.message}`)
         // Orca refuses while it (re)starts the plugin: try again in a few seconds, not at the next poll
-        if (/consent|not enabled/i.test(e.message)) setTimeout(pollReviews, 10_000)
+        if (/consent|not enabled/i.test(e.message)) setTimeout(pollReviews, 10_000).unref?.()
       })
       const urls = new Set(waiting.map((i) => i.url))
       // Notifications (desktop and Orca's phone app), all from this same list, no extra requests:
@@ -5522,8 +5520,8 @@ Click to open Git Control`
   }
   // every 3 minutes (tests: GITX_REVIEWS_POLL ms, starting at once)
   const pollEvery = +process.env.GITX_REVIEWS_POLL || 3 * 60_000
-  setTimeout(pollReviews, process.env.GITX_REVIEWS_POLL ? 50 : 15_000)
-  setInterval(pollReviews, pollEvery)
+  setTimeout(pollReviews, process.env.GITX_REVIEWS_POLL ? 50 : 15_000).unref?.()
+  setInterval(pollReviews, pollEvery).unref?.()
   // the status bar's ↻ beside MR/PR: ask GitHub and GitLab now, not at the next poll
   orca.commands.register('checkReviews', async () => {
     listShared.clear()
@@ -5580,8 +5578,13 @@ Click to open Git Control`
       reposBusy = false
     }
   }
-  setTimeout(pollRepos, 5_000)
-  setInterval(pollRepos, 2 * 60_000)
+  setTimeout(pollRepos, 5_000).unref?.()
+  setInterval(pollRepos, 2 * 60_000).unref?.()
+  if (process.env.GITGO_NO_BG_WARM !== '1') {
+    setTimeout(() => {
+      if (getAiAvailabilityFast().agy) listAgyModels().catch(() => {})
+    }, 1800).unref?.()
+  }
   orca.commands.register('openRepos', async () => {
     pendingUi = { overview: true }
     orca.panels.post?.('ui.show', { overview: true })

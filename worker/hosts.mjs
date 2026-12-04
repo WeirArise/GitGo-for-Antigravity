@@ -114,7 +114,7 @@ export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
 // ---------- ssh ----------
 
-const SSH_BIN = process.env.GIT_CONTROL_SSH || 'ssh'
+const sshBin = () => process.env.GIT_CONTROL_SSH || 'ssh'
 const MAX_SESSIONS = 6 // sshd allows 10 sessions per connection by default (MaxSessions)
 
 /** One connection per host, shared by every command (not on Windows, whose OpenSSH cannot). */
@@ -196,7 +196,7 @@ export function sshConfigAliases(file = sshConfigFile(), seen = new Set()) {
 /** Where OpenSSH would connect for `name`: { hostname, port, user }, or null. */
 export async function sshResolve(name) {
   if (!name || name.startsWith('-')) return null
-  const r = await collect(SSH_BIN, ['-G', name], { timeout: 10_000, what: 'ssh -G' })
+  const r = await collect(sshBin(), ['-G', name], { timeout: 10_000, what: 'ssh -G' })
   if (r.code !== 0) return null
   const kv = {}
   for (const line of r.out.toString('utf8').split(/\r?\n/)) {
@@ -256,14 +256,20 @@ function unreachable(dest, why) {
   const detail = (why || '').split('\n').filter(Boolean).pop() || 'no answer'
   // what to do, step by step: shown only here, when a server cannot be reached
   const auth = /permission denied|publickey|password|host key verification/i.test(detail)
+  const closed = /connection closed|kex_exchange_identification|connection reset|broken pipe|unexpected eof/i.test(detail)
   const net = /could not resolve|timed out|timeout|no route|refused|unreachable|no answer/i.test(detail)
   // an address (192.0.2.30, build.example.com) goes in HostName as is; a bare name is already an alias
   const host = dest.replace(/^.*@/, '').replace(/^ssh:\/\//, '')
   const address = /^[\d.:[\]]+$|^[\w-]+(\.[\w-]+)+(:\d+)?$/.test(host) ? host.replace(/:\d+$/, '') : '<its address>'
   const steps = [
     `In a terminal on this computer, run: ssh -o BatchMode=yes ${dest} 'git --version'`,
-    ...(net && !auth ? ['If it cannot connect: check the address and that the server is on (and your VPN, if it needs one).'] : []),
-    ...(!net || auth
+    ...(closed && !auth
+      ? [
+          'The remote server closed the connection during SSH handshake (common causes: fail2ban/MaxStartups rate-limit on port 22, VPN/proxy intercepting SSH, sshd OOM/down, or a non-default SSH Port in ~/.ssh/config).'
+        ]
+      : []),
+    ...(net && !auth && !closed ? ['If it cannot connect: check the address and that the server is on (and your VPN, if it needs one).'] : []),
+    ...(!net && !closed || auth
       ? [`If it asks for a password or says "Permission denied": add your key to the server with ssh-copy-id ${dest}.`]
       : []),
     `If you log in to it with another name, user or key, put it in ~/.ssh/config, e.g.\n     Host my-server\n       HostName ${address}\n       User <you>\n       IdentityFile ~/.ssh/<key>\n   Git Control then uses that entry by itself.`,
@@ -272,13 +278,20 @@ function unreachable(dest, why) {
   return new HostError(`Could not reach ${dest} over SSH (${detail}).\n\nTo fix it:\n${steps.map((t, k) => `${k + 1}. ${t}`).join('\n')}`)
 }
 
+/** Quietly ask OpenSSH to close a stale ControlMaster socket before a fresh reconnect. */
+async function resetControlMaster(dest) {
+  const mux = controlOpts()
+  if (!mux.length) return
+  await collect(sshBin(), [...mux, '-O', 'exit', dest], { timeout: 3_000, what: 'ssh-reset' }).catch(() => {})
+}
+
 // The first command to a host opens the shared connection; the rest wait for it instead of racing
 // to open one each.
 const connecting = new Map()
 function connect(dest) {
   let p = connecting.get(dest)
   if (!p) {
-    p = collect(SSH_BIN, [...sshBaseArgs(), dest, 'exit 0'], { timeout: 30_000, what: 'ssh' }).then((r) => {
+    p = collect(sshBin(), [...sshBaseArgs(), dest, 'exit 0'], { timeout: 30_000, what: 'ssh' }).then((r) => {
       if (r.spawnError) throw new HostError(r.spawnError.code === 'ENOENT' ? 'ssh was not found on PATH: Git Control needs OpenSSH to work on remote hosts' : r.spawnError.message)
       if (r.code !== 0) throw unreachable(dest, r.killedFor || r.err)
     })
@@ -292,18 +305,24 @@ function connect(dest) {
 /** Run a shell command line on `host`; resolves like `collect`. */
 export async function remote(host, cmd, opts = {}) {
   const dest = sshDestination(await resolveDestination(host))
+  const hadCachedConn = connecting.has(dest)
   await connect(dest)
   const release = await slot(dest)
+  let r
   try {
-    const r = await collect(SSH_BIN, [...sshBaseArgs(), dest, cmd], { ...opts, env: undefined, cwd: undefined })
-    if (r.code === 255 && !r.killedFor) {
-      connecting.delete(dest) // the connection dropped: open it again next time
-      throw unreachable(dest, r.err)
-    }
-    return r
+    r = await collect(sshBin(), [...sshBaseArgs(), dest, cmd], { ...opts, env: undefined, cwd: undefined })
   } finally {
     release()
   }
+  if (r.code === 255 && !r.killedFor) {
+    connecting.delete(dest) // the connection dropped: open it again next time
+    if (hadCachedConn && !opts._retried) {
+      await resetControlMaster(dest)
+      return remote(host, cmd, { ...opts, _retried: true })
+    }
+    throw unreachable(dest, r.err)
+  }
+  return r
 }
 
 /** A command line for `bin args…` in `cwd` with `env`, for a remote login shell. */

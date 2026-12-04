@@ -70,6 +70,17 @@ function teardownChild(reason) {
   if (pending.size) rejectAllPending(reason)
 }
 
+function setDaemonRef(active) {
+  if (!child) return
+  const fn = active ? 'ref' : 'unref'
+  try {
+    child[fn]?.()
+    child.stdin?.[fn]?.()
+    child.stdout?.[fn]?.()
+    child.stderr?.[fn]?.()
+  } catch {}
+}
+
 function ensureDaemon() {
   if (Date.now() < circuitOpenUntil) return null
   if (child && !child.killed && child.exitCode === null && child.stdin?.writable) return child
@@ -103,6 +114,7 @@ function ensureDaemon() {
       if (!entry) continue
       clearTimeout(entry.timer)
       pending.delete(msg.id)
+      if (pending.size === 0) setDaemonRef(false)
       stats.calls += 1
       stats.totalMs += performance.now() - entry.t0
       if (msg.ok) entry.resolve(msg.result)
@@ -112,6 +124,7 @@ function ensureDaemon() {
 
   // Drain stderr silently so the child never blocks on a full stderr pipe.
   proc.stderr.resume()
+  setDaemonRef(false)
 
   proc.on('error', (err) => {
     if (child === proc) {
@@ -196,6 +209,7 @@ export function callNative(op, params = {}, timeoutMs = 10_000) {
       timer,
       t0
     })
+    setDaemonRef(true)
 
     try {
       proc.stdin.write(JSON.stringify({ id, op, params }) + '\n')

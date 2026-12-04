@@ -24,11 +24,17 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install dependencies, typecheck, unit tests & build UI
+      - name: Install dependencies, typecheck, unit & integration tests, and build UI
         run: |
           npm install
           npm run typecheck
           npm run test:unit
+          npm run test:integration
+          node --check server/config.mjs
+          node --check server/sources.mjs
+          node --check server/discovery.mjs
+          node --check server/warm-cache.mjs
+          node --check server/mcp-tools.mjs
           node --check server/mcp-server.mjs
           node --check worker/main.mjs
           node --check worker/hosts.mjs

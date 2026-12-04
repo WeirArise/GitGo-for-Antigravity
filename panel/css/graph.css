@@ -1,6 +1,6 @@
 /* Layer 4: Enhanced Commit Graph, SVG Metro Lanes & Pixel Branch Tooltip */
 
-.commit-row { display: flex; align-items: stretch; gap: 12px; padding: 0 16px 0 4px; cursor: pointer; transition: background-color .08s; content-visibility: auto; }
+.commit-row { display: flex; align-items: stretch; gap: 12px; padding: 0 16px 0 4px; cursor: pointer; transition: background-color .08s; contain: layout style; }
 .commit-row:hover { background: var(--hover); }
 .commit-row.selected { background: var(--sel); }
 .commit-row.flash { animation: flash 1.4s var(--ease); }
@@ -24,7 +24,8 @@
   .col-hash { display: none; }
 }
 .graph-search::-webkit-search-cancel-button { cursor: pointer; }
-.commit-row { height: var(--row-h, 28px); contain-intrinsic-size: auto var(--row-h, 28px); position: relative; }
+.commit-row { height: var(--row-h, 28px); position: relative; }
+.agy-graph-list, .gg-vlist-stage, .gg-vlist-body { overflow-anchor: none; }
 .commit-row.kbd { box-shadow: inset 2px 0 0 var(--ren); background: var(--hover); }
 .row-actions { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; padding: 0 4px 0 20px; background: linear-gradient(90deg, transparent, var(--row-bg, var(--bg)) 16px); }
 .commit-row:hover .row-actions, .commit-row.kbd .row-actions { display: flex; }
