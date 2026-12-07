@@ -55,7 +55,19 @@
 curl -fsSL https://raw.githubusercontent.com/WeirArise/GitGo-for-Antigravity/main/install.sh | bash
 ```
 
-**手动安装（macOS / Linux / Windows）**
+**一键安装（Windows PowerShell）**
+
+```powershell
+irm https://raw.githubusercontent.com/WeirArise/GitGo-for-Antigravity/main/install.ps1 | iex
+```
+
+**下载三端预构建软件包（免 `npm install` / 免 Rust 工具链）**
+
+前往 [GitHub Releases (Latest)](https://github.com/WeirArise/GitGo-for-Antigravity/releases/latest) 下载对应平台开箱即用软件包（已内置 `panel/graph.html`、精简运行时依赖与对应平台 `gitgo-native` 加速引擎），直接解压至 Antigravity 插件目录即可：
+- **macOS**（`darwin-arm64.tar.gz` / `darwin-x64.tar.gz`）& **Linux**（`linux-x64.tar.gz` / `linux-arm64.tar.gz`）：解压至 `~/.gemini/config/plugins/`
+- **Windows**（`win32-x64.zip`，原生调用 `node` 与 `.exe` 无需 Bash）：解压至 `%USERPROFILE%\.gemini\config\plugins\`
+
+**源码手动安装（macOS / Linux / Windows）**
 
 ```bash
 git clone https://github.com/WeirArise/GitGo-for-Antigravity.git ~/.gemini/config/plugins/git-control

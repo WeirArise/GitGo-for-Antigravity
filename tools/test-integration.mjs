@@ -58,6 +58,8 @@ function makeTempGitRepo(baseDir, name, branch = 'main') {
   const dir = path.join(baseDir, name)
   fs.mkdirSync(dir, { recursive: true })
   gitRun(dir, ['init', '-b', branch])
+  gitRun(dir, ['config', 'user.name', 'GitGo Test'])
+  gitRun(dir, ['config', 'user.email', 'test@gitgo.dev'])
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n`)
   gitRun(dir, ['add', 'README.md'])
   gitRun(dir, ['commit', '-m', `init ${name}`])

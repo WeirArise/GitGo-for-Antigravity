@@ -1,5 +1,7 @@
 node_modules/
 .data/
+.prod-stage/
+dist/
 bin/native/
 rust/gitgo-native/target/
 .DS_Store

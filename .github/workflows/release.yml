@@ -1,21 +1,26 @@
-name: Release Native Binaries
+name: Release Packages (Windows / macOS / Linux)
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional version label when running manually (e.g. v1.0.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
-  build-native:
+  build-packages:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
+          - os: macos-latest
             name: darwin-all
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
             entries: |
@@ -28,6 +33,12 @@ jobs:
             entries: |
               x86_64-unknown-linux-gnu linux x64
             ext: ""
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+            targets: "aarch64-unknown-linux-gnu"
+            entries: |
+              aarch64-unknown-linux-gnu linux arm64
+            ext: ""
           - os: windows-latest
             name: win32-x64
             targets: "x86_64-pc-windows-msvc"
@@ -38,36 +49,63 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
 
-      - name: Build & stage gitgo-native
+      - name: Build UI bundle & prepare production dependencies
         shell: bash
         run: |
           set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          mkdir -p .prod-stage
+          cp package.json package-lock.json .prod-stage/
+          (cd .prod-stage && npm ci --omit=dev --no-audit --no-fund --ignore-scripts)
+
+      - name: Build gitgo-native & package turnkey plugin archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.tag || github.ref_name }}"
+          if [[ "$VERSION" != v* ]]; then
+            VERSION="v$(node -p "require('./package.json').version")"
+          fi
           mkdir -p dist
           while read -r target platform arch; do
             [ -z "$target" ] && continue
             echo "==> Building $target -> gitgo-native-${platform}-${arch}${{ matrix.ext }}"
             (cd rust/gitgo-native && cargo build --release --target "$target")
-            cp "rust/gitgo-native/target/${target}/release/gitgo-native${{ matrix.ext }}" \
-               "dist/gitgo-native-${platform}-${arch}${{ matrix.ext }}"
+            BIN_PATH="dist/gitgo-native-${platform}-${arch}${{ matrix.ext }}"
+            cp "rust/gitgo-native/target/${target}/release/gitgo-native${{ matrix.ext }}" "$BIN_PATH"
+            node tools/package-release.mjs \
+              "--platform=${platform}" \
+              "--arch=${arch}" \
+              "--version=${VERSION}" \
+              "--native-bin=${BIN_PATH}" \
+              "--prod-modules=.prod-stage/node_modules" \
+              "--out-dir=dist"
           done <<'EOF'
           ${{ matrix.entries }}
           EOF
+          ls -lh dist/
 
       - uses: actions/upload-artifact@v7
         with:
-          name: gitgo-native-${{ matrix.name }}
+          name: release-${{ matrix.name }}
           path: dist/*
 
   publish-release:
-    needs: build-native
+    needs: build-packages
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
@@ -75,10 +113,27 @@ jobs:
 
       - name: Generate SHA256SUMS
         working-directory: release-assets
-        run: sha256sum gitgo-native-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: |
+          sha256sum gitgo-for-antigravity-* gitgo-native-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          body: |
+            ## 三端预构建软件包（开箱即用，含前端产物 + 运行时依赖 + 对应平台原生 Rust 加速引擎）
+
+            | 平台 | 架构 | 完整软件包（推荐下载） | 独立 Rust 加速二进制 |
+            | :--- | :--- | :--- | :--- |
+            | **macOS** | Apple Silicon (`arm64`) | `gitgo-for-antigravity-${{ github.ref_name }}-darwin-arm64.tar.gz` | `gitgo-native-darwin-arm64` |
+            | **macOS** | Intel (`x64`) | `gitgo-for-antigravity-${{ github.ref_name }}-darwin-x64.tar.gz` | `gitgo-native-darwin-x64` |
+            | **Linux** | `x64` | `gitgo-for-antigravity-${{ github.ref_name }}-linux-x64.tar.gz` | `gitgo-native-linux-x64` |
+            | **Linux** | `arm64` | `gitgo-for-antigravity-${{ github.ref_name }}-linux-arm64.tar.gz` | `gitgo-native-linux-arm64` |
+            | **Windows** | `x64` | `gitgo-for-antigravity-${{ github.ref_name }}-win32-x64.zip` | `gitgo-native-win32-x64.exe` |
+
+            ### 快速安装
+            - **macOS / Linux**：解压到 `~/.gemini/config/plugins/`（或运行 `curl -fsSL https://raw.githubusercontent.com/WeirArise/GitGo-for-Antigravity/main/install.sh | bash`）
+            - **Windows (PowerShell)**：解压到 `%USERPROFILE%\.gemini\config\plugins\`（或运行 `irm https://raw.githubusercontent.com/WeirArise/GitGo-for-Antigravity/main/install.ps1 | iex`）
+            - 校验文件完整性见 `SHA256SUMS.txt`。
           files: release-assets/*

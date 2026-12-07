@@ -70,7 +70,14 @@ pub fn is_ephemeral_or_plugin_dir(dir: &Path) -> bool {
     }
 
     // macOS per-user temp directory pattern: /var/folders/<xx>/<yy>/T or /private/var/folders/<xx>/<yy>/T
-    let trimmed = s.strip_prefix("/private").unwrap_or(&s);
+    let normalized_slash = s.replace('\\', "/");
+    let without_drive = match normalized_slash.as_bytes() {
+        [b'A'..=b'Z' | b'a'..=b'z', b':', b'/', ..] => &normalized_slash[2..],
+        _ => normalized_slash.as_str(),
+    };
+    let trimmed = without_drive
+        .strip_prefix("/private")
+        .unwrap_or(without_drive);
     if let Some(rest) = trimmed.strip_prefix("/var/folders/") {
         let mut parts = rest.split('/');
         if parts.next().is_some() && parts.next().is_some() && parts.next() == Some("T") {
