@@ -4198,7 +4198,7 @@ async function aiExplain(input, agent) {
   ]
     .filter(Boolean)
     .join('\n')
-  return runAiPrompt(agent, prompt, { cwd: os.tmpdir(), timeout: 110_000 })
+  return runAiPrompt(agent, prompt, { cwd: os.tmpdir(), timeout: 110_000, effort: 'low' })
 }
 
 async function aiReview(input, agent) {

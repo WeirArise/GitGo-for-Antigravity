@@ -3455,8 +3455,11 @@ async function openFileReviewMenu(anchor, focusObj) {
   menu(anchor, items)
 }
 
-async function aiExplainFocusedCommit(f) {
+async function aiExplainFocusedCommit(f, { sendToMainChat = false } = {}) {
   if (!state.repo || !f?.commit) return
+  if (!sendToMainChat) {
+    return explainSheet({ hash: f.commit, subject: f.subject || '' })
+  }
   const short = f.commit.slice(0, 7)
   const filesLine = f.files?.length ? `\n${t('Changed files ({n}):', { n: f.files.length })}\n${f.files.slice(0, 20).map((x) => `- ${x.path || x}`).join('\n')}` : ''
   const prompt = t('Please explain commit `{sha}` ({subject}) in repository `{repo}`: what changed, why it was done this way, and any potential impact?{files}', {
@@ -3472,9 +3475,12 @@ async function aiExplainFocusedCommit(f) {
   })
 }
 
-async function aiReviewFocusedMr(f) {
+async function aiReviewFocusedMr(f, { sendToMainChat = false } = {}) {
   if (!f?.item) return
   const it = f.item
+  if (!sendToMainChat) {
+    return aiReviewModal(it)
+  }
   const urlLine = it.url ? `\n${t('URL: {url}', { url: it.url })}` : ''
   const prompt = t('Please review {ref} "{title}" ({source} → {target} in {repo}): analyze key risks, edge cases, and merge readiness.{url}', {
     ref: f.ref || mrRef(it),
@@ -8893,10 +8899,10 @@ async function explainSheet(target) {
         { class: 'explain-wait' },
         h('span', { class: 'ai-dots' }, h('i'), h('i'), h('i')),
         status,
-        canMsg ? h('button', { class: 'btn sm', style: { marginLeft: 'auto' }, onClick: sendToChat }, icon('sparkle', 12), '发到当前对话') : null
+        canMsg ? h('button', { class: 'btn sm', style: { marginLeft: 'auto' }, onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null
       )
     )
-    const stop = aiTicker(status, 'Antigravity', target.item ? t('the merge request') : t('the commit'))
+    const stop = aiTicker(status, 'AI', target.item ? t('the merge request') : t('the commit'))
     try {
       const r = await request('ai.explain', target.item ? { item: { ...target.item, ci: undefined } } : { repo: state.repo, hash: target.hash }, 118000)
       stop()
@@ -8908,7 +8914,7 @@ async function explainSheet(target) {
           icon('wand', 13),
           h('span', null, t('Explained by {agent}. It reads the diff; check anything important.', { agent: r.agent })),
           h('span', { class: 'grow' }),
-          canMsg ? h('button', { class: 'btn sm', onClick: sendToChat }, icon('sparkle', 12), '在对话中追问') : null,
+          canMsg ? h('button', { class: 'btn sm', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
           h('button', { class: 'btn sm', onClick: run1 }, icon('refresh', 12), t('Explain again')),
           h('button', { class: 'btn sm', onClick: () => copy(r.text) }, icon('copy', 12), t('Copy'))
         ),
@@ -8926,7 +8932,7 @@ async function explainSheet(target) {
             h(
               'div',
               { class: 'row', style: { gap: '8px', marginTop: '10px', justifyContent: 'center' } },
-              canMsg ? h('button', { class: 'btn sm primary', onClick: sendToChat }, icon('sparkle', 12), '发到当前 Antigravity 对话解释') : null,
+              canMsg ? h('button', { class: 'btn sm primary', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
               h('button', { class: 'btn sm', onClick: run1 }, icon('refresh', 12), t('Try again'))
             )
           )
