@@ -25,13 +25,14 @@ elif [ -d "$PLUGIN_DIR" ]; then
   TMP_CLONE="$(mktemp -d)"
   trap 'rm -rf "$TMP_CLONE"' EXIT
   git clone --depth 1 "$REPO_URL" "$TMP_CLONE"
-  rsync -a --exclude '.git' --exclude 'node_modules' --exclude '.data' "$TMP_CLONE/" "$PLUGIN_DIR/"
+  # Root-anchored excludes: never strip nested dist/ or node_modules/ subpaths recursively
+  rsync -a --exclude '/.git' --exclude '/node_modules' --exclude '/.data' "$TMP_CLONE/" "$PLUGIN_DIR/"
 else
   git clone --depth 1 "$REPO_URL" "$PLUGIN_DIR"
 fi
 
 cd "$PLUGIN_DIR"
-chmod +x bin/git-control-server hooks/sync-workspace.sh tools/build-native.mjs tools/test-parity.mjs 2>/dev/null || true
+chmod +x bin/git-control-server hooks/sync-workspace.sh tools/build-native.mjs tools/test-parity.mjs tools/sync-plugin.mjs 2>/dev/null || true
 
 if [ -f "panel/graph.html" ]; then
   echo "==> Installing runtime dependencies..."
@@ -40,6 +41,21 @@ else
   echo "==> Installing dependencies and building UI bundle..."
   npm install --no-audit --no-fund
   npm run build
+fi
+
+# Verify MCP runtime dependencies and real JSON-RPC initialize handshake
+if [ ! -f "$PLUGIN_DIR/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js" ]; then
+  echo "Error: @modelcontextprotocol/sdk runtime files are missing after npm install." >&2
+  exit 1
+fi
+if [ -f "$PLUGIN_DIR/tools/sync-plugin.mjs" ]; then
+  echo "==> Verifying MCP server handshake..."
+  node "$PLUGIN_DIR/tools/sync-plugin.mjs" --check-only --target="$PLUGIN_DIR"
+fi
+
+if command -v agy >/dev/null 2>&1; then
+  agy plugin validate "$PLUGIN_DIR" || true
+  agy plugin enable git-control || true
 fi
 
 # Optional Rust native accelerator (falls back seamlessly to pure Node.js if unavailable)

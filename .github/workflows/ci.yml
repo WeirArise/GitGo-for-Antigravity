@@ -39,8 +39,12 @@ jobs:
           node --check worker/main.mjs
           node --check worker/hosts.mjs
           node --check worker/native-bridge.mjs
+          node --check worker/ocr-bridge.mjs
+          node --check worker/review-jobs.mjs
+          node --check tools/sync-plugin.mjs
           node --check hooks/sync-workspace.mjs
           npm run build
+          npm run doctor
 
       - name: Rust format, clippy & unit tests
         working-directory: rust/gitgo-native

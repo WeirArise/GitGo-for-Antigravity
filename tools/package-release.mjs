@@ -156,6 +156,10 @@ try {
       shell: process.platform === 'win32'
     })
   }
+  const sdkEntry = path.join(stageDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'server', 'mcp.js')
+  if (!fs.existsSync(sdkEntry)) {
+    throw new Error(`Bundled MCP SDK entrypoint missing in stage dir: ${sdkEntry}`)
+  }
 
   // 5. Create final archive (.zip for win32, .tar.gz for darwin/linux)
   fs.mkdirSync(outDir, { recursive: true })

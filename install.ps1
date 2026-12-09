@@ -82,6 +82,25 @@ if ($backupData -and (Test-Path $backupData)) {
   Remove-Item -Recurse -Force $backupData -ErrorAction SilentlyContinue
 }
 
+# Verify MCP runtime dependencies & real initialize handshake
+$sdkEntry = Join-Path $PluginDir 'node_modules\@modelcontextprotocol\sdk\dist\esm\server\mcp.js'
+if (-not (Test-Path $sdkEntry)) {
+  throw "MCP runtime dependency missing after install: $sdkEntry"
+}
+$syncScript = Join-Path $PluginDir 'tools\sync-plugin.mjs'
+if (Test-Path $syncScript) {
+  Write-Host "==> Verifying MCP server handshake..."
+  node $syncScript --check-only "--target=$PluginDir"
+}
+if (Get-Command agy -ErrorAction SilentlyContinue) {
+  try {
+    agy plugin validate $PluginDir | Out-Null
+    agy plugin enable git-control | Out-Null
+  } catch {
+    Write-Host "==> Note: agy plugin validate/enable skipped ($($_.Exception.Message))"
+  }
+}
+
 Write-Host ""
 Write-Host "GitGo for Antigravity installed successfully!" -ForegroundColor Green
 Write-Host "Open Antigravity:"

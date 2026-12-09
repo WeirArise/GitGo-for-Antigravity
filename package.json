@@ -6,6 +6,8 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "build:native": "node tools/build-native.mjs",
+    "sync:plugin": "node tools/sync-plugin.mjs",
+    "doctor": "node tools/sync-plugin.mjs --check-only",
     "typecheck": "tsc --noEmit",
     "test:unit": "node --test tools/test-unit.mjs",
     "test:integration": "node --test tools/test-integration.mjs",

@@ -11,4 +11,11 @@ if [ -z "$NODE_BIN" ]; then
   exit 1
 fi
 
+MCP_SDK_ENTRY="$PLUGIN_ROOT/node_modules/@modelcontextprotocol/sdk/dist/esm/server/mcp.js"
+if [ ! -f "$MCP_SDK_ENTRY" ]; then
+  echo "Error: MCP runtime dependency missing ($MCP_SDK_ENTRY)." >&2
+  echo "Hint: run 'cd \"$PLUGIN_ROOT\" && npm install --omit=dev' (or 'npm run sync:plugin' from the source repo; avoid unanchored 'rsync --exclude=dist' which strips node_modules/*/dist)." >&2
+  exit 1
+fi
+
 exec "$NODE_BIN" "$PLUGIN_ROOT/server/mcp-server.mjs" "$@"
