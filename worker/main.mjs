@@ -1352,7 +1352,7 @@ function throwCanceled() {
   throw err
 }
 
-async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000, model, effort, conversationId, signal } = {}) {
+async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), allowRepoCwd = false, timeout = 110_000, model, effort, conversationId, signal } = {}) {
   if (signal?.aborted) throwCanceled()
   const a = AI[agent] || AI.agy
   const fake = process.env.GITX_AI_SCRIPT
@@ -1377,10 +1377,11 @@ async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000
       ...(chosenModel ? ['--model', chosenModel] : []),
       `-p=${prompt}`
     ]
-    // Always run agy print mode in an isolated temp dir so read-only prompts never touch workspace files,
-    // and mark GIT_CONTROL_INTERNAL_AI=1 so workspace-sync hooks ignore internal AI helper runs.
+    // Run agy print mode in an isolated temp dir by default; opt-in `allowRepoCwd` grants read-only repo access for follow-up Q&A.
+    // Mark GIT_CONTROL_INTERNAL_AI=1 so workspace-sync hooks ignore internal AI helper runs.
+    const agyCwd = allowRepoCwd && cwd && !String(cwd).startsWith('ssh://') && existsSync(cwd) ? cwd : os.tmpdir()
     const r = await runProc(a.bin, args, {
-      cwd: os.tmpdir(),
+      cwd: agyCwd,
       timeout: timeout + 10_000,
       shell: false,
       env: { GIT_CONTROL_INTERNAL_AI: '1' },
@@ -5903,11 +5904,14 @@ Click to open Git Control`
     const zh = await uiLangIsZh()
     const chosenAgent = await agentSetting()
     return reviewJobs.askFollowUp(req(id, 'id'), req(question, 'question'), async (job, q) => {
+      const repoCwd = job.repo && !String(job.repo).startsWith('ssh://') && existsSync(job.repo) ? job.repo : os.tmpdir()
       // Reuse Antigravity's native isolated conversation via `--resume` when available;
-      // otherwise seed a fresh isolated Antigravity conversation with the review report context.
+      // otherwise seed a fresh read-only follow-up with the review report context in the repo directory.
       if (job.conversationId && chosenAgent === 'agy') {
-        const prompt = zh ? `${q}\n\n请用简洁具体的简体中文回答，必要时标注 \`path:line\` 和最小修复代码示例。` : `${q}\n\nBe concise and concrete, citing \`path:line\` and minimal fix snippets where helpful.`
-        return runAiPrompt('agy', prompt, { cwd: os.tmpdir(), timeout: 140_000, effort: 'low', conversationId: job.conversationId })
+        const prompt = zh
+          ? `${q}\n\n请用简洁具体的简体中文回答，可按需只读查看仓库 \`${job.repo}\` 中的相关源码（严禁修改或写入任何文件），必要时标注 \`path:line\` 和最小修复代码示例。`
+          : `${q}\n\nBe concise and concrete. You may inspect files in \`${job.repo}\` read-only (strictly do NOT edit or write any files), citing \`path:line\` and minimal fix snippets where helpful.`
+        return runAiPrompt('agy', prompt, { cwd: repoCwd, allowRepoCwd: true, timeout: 140_000, effort: 'low', conversationId: job.conversationId })
       }
       const reportMd = String(job.result?.review || '').slice(0, 16_000)
       const prevTurns = (job.messages || [])
@@ -5917,8 +5921,8 @@ Click to open Git Control`
         .join('\n\n')
       const prompt = [
         zh
-          ? `你是代码审阅助手，正在针对仓库 \`${job.repo}\` 中的「${job.label}」回答用户的侧边追问（独立会话，不修改文件）。`
-          : `You are a code review assistant answering a side follow-up question about "${job.label}" in repository \`${job.repo}\` (read-only).`,
+          ? `你是代码审阅助手，正在针对仓库 \`${job.repo}\` 中的「${job.label}」回答用户的报告追问。你可以只读查看当前仓库中的相关源码来核实上下文，但严格禁止修改/新建任何文件，也禁止执行写入型 git 命令。`
+          : `You are a code review assistant answering a follow-up question about "${job.label}" in repository \`${job.repo}\`. You may read source files in the repository for context, but strictly do NOT edit, create, or write any files or run mutating git commands.`,
         reportMd ? `\n## Code Review Report\n${reportMd}` : '',
         prevTurns ? `\n## Prior Follow-up\n${prevTurns}` : '',
         `\n## User Question\n${q}`,
@@ -5928,7 +5932,7 @@ Click to open Git Control`
       ]
         .filter(Boolean)
         .join('\n')
-      return runAiPrompt(chosenAgent, prompt, { cwd: os.tmpdir(), timeout: 140_000, effort: 'low' })
+      return runAiPrompt(chosenAgent, prompt, { cwd: repoCwd, allowRepoCwd: true, timeout: 140_000, effort: 'low' })
     })
   })
   orca.panels.handle('ai.reviewJob.list', () => reviewJobs.list({ includeResult: false }))

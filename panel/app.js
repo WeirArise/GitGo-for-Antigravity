@@ -10008,10 +10008,14 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     t('Settings')
   )
 
+  let savedCliAgentName = savedCliAgent === 'claude' ? 'Claude Code' : savedCliAgent === 'codex' ? 'Codex' : 'Antigravity'
   const settingsReady = request('ai.settings', {}, 20000)
     .then((r) => {
       ocrInfo = r.ocr || ocrInfo
       savedCliAgent = existingJob?.agent || r.agent || savedCliAgent
+      const agentList = Array.isArray(r.agents) ? r.agents : []
+      const activeChatAgentId = r.agent || savedCliAgent || 'agy'
+      savedCliAgentName = agentList.find((a) => a.id === activeChatAgentId)?.name || (activeChatAgentId === 'claude' ? 'Claude Code' : activeChatAgentId === 'codex' ? 'Codex' : 'Antigravity')
       const savedEng = r.reviewEngine || 'auto'
       if (initialEngine === 'ocr-native' && ocrInfo.available && !isRemote) resolvedEngine = 'ocr-native'
       else if (initialEngine === 'ocr-agy' && ocrInfo.available && !isRemote) resolvedEngine = 'ocr-agy'
@@ -10022,6 +10026,7 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
         resolvedEngine = 'builtin'
       }
       paintEngineBadge()
+      paintChatEngineBadge()
     })
     .catch(() => {})
 
@@ -10076,15 +10081,20 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
         )
       : null
 
-  // Native Antigravity side follow-up chat (isolated conversation via `agy --resume`, zero disturbance to main chat)
+  // In-modal report follow-up Q&A (isolated from Antigravity main conversation)
   const chatList = h('div', { class: 'gg-rv-chat-list' })
   const chatInput = h('input', {
     type: 'text',
     class: 'gg-rv-chat-in',
-    placeholder: t('Ask a follow-up in this isolated side chat (will not disturb main conversation)…')
+    placeholder: t('Ask a follow-up about this report (stays in this dialog)…')
   })
   const chatSendBtn = h('button', { type: 'button', class: 'btn sm primary' }, icon('sparkle', 11), t('Ask'))
   const chatStatus = h('div', { class: 'gg-rv-chat-status dim' })
+  const chatEnginePill = h('span', { class: 'gg-pill' })
+  const paintChatEngineBadge = () => {
+    chatEnginePill.textContent = t('{agent} · In-dialog follow-up', { agent: savedCliAgentName })
+  }
+  paintChatEngineBadge()
   const chatQuickRow = h(
     'div',
     { class: 'gg-rv-chat-chips' },
@@ -10111,8 +10121,8 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     h(
       'div',
       { class: 'gg-rv-chat-head' },
-      h('span', { class: 'gg-rv-chat-title' }, icon('sparkle', 12), t('Side Follow-up Chat')),
-      h('span', { class: 'gg-pill' }, t('Isolated Antigravity session · Main chat untouched'))
+      h('span', { class: 'gg-rv-chat-title' }, icon('sparkle', 12), t('Report Follow-up')),
+      chatEnginePill
     ),
     chatQuickRow,
     chatList,
@@ -10124,11 +10134,15 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     clear(chatList)
     if (!msgs.length) return
     for (const m of msgs) {
+      if (m.role !== 'user' && m.agent) {
+        savedCliAgentName = m.agent
+        paintChatEngineBadge()
+      }
       chatList.append(
         h(
           'div',
           { class: `gg-rv-msg ${m.role === 'user' ? 'is-user' : m.error ? 'is-err' : 'is-ai'}` },
-          h('div', { class: 'gg-rv-msg-who' }, m.role === 'user' ? t('You') : m.agent || 'Antigravity'),
+          h('div', { class: 'gg-rv-msg-who' }, m.role === 'user' ? t('You') : m.agent || savedCliAgentName),
           h('div', { class: 'gg-rv-msg-body' }, m.role === 'user' ? m.text : reviewBody(m.text || ''))
         )
       )
@@ -10142,7 +10156,7 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     chatSendBtn.disabled = on
     chatQuickRow.querySelectorAll('button').forEach((b) => (b.disabled = on))
     if (on) {
-      append(clear(chatStatus), [h('span', { class: 'ai-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), ' ', t('Antigravity side session is replying…')])
+      append(clear(chatStatus), [h('span', { class: 'ai-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), ' ', t('{agent} is replying…', { agent: savedCliAgentName })])
     } else {
       clear(chatStatus)
     }
@@ -10165,7 +10179,7 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     } catch (e) {
       if (closed) return
       chatList.append(
-        h('div', { class: 'gg-rv-msg is-err' }, h('div', { class: 'gg-rv-msg-who' }, 'Antigravity'), h('div', { class: 'gg-rv-msg-body' }, e.message))
+        h('div', { class: 'gg-rv-msg is-err' }, h('div', { class: 'gg-rv-msg-who' }, savedCliAgentName), h('div', { class: 'gg-rv-msg-body' }, e.message))
       )
       chatList.scrollTop = chatList.scrollHeight
     } finally {
