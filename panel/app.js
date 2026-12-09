@@ -7876,6 +7876,7 @@ async function aiSettingsSection() {
     let curCfg = ocrCfgInit
     let expanded = curEng === 'ocr-native' && !curCfg.configured
     const providers = Array.isArray(curCfg.providers) && curCfg.providers.length ? curCfg.providers : []
+    const MANUAL_MODEL_VAL = '__manual__'
     const provSel = h(
       'select',
       null,
@@ -7895,7 +7896,29 @@ async function aiSettingsSection() {
       h('option', { value: 'anthropic', selected: curCfg.protocol === 'anthropic' }, 'Anthropic Messages API'),
       h('option', { value: 'openai-responses', selected: curCfg.protocol === 'openai-responses' }, 'OpenAI Responses API')
     )
-    const modelIn = h('input', { type: 'text', value: curCfg.model || '', placeholder: 'deepseek-chat' })
+
+    let modelOptions = []
+    let modelSource = 'preset'
+    let manualModelMode = false
+    let currentModelValue = curCfg.model || ''
+    let lastFetchedSig = ''
+    let fetchingModels = false
+
+    const modelSel = h('select', { class: 'gg-ocr-model-sel' })
+    const modelIn = h('input', { type: 'text', value: currentModelValue, placeholder: 'deepseek-chat' })
+    const backToListBtn = h('button', { type: 'button', class: 'btn sm gg-ocr-model-back', title: t('Switch back to model list') }, t('List'))
+    const modelManualWrap = h('div', { class: 'gg-ocr-model-manual' }, modelIn, backToListBtn)
+    const modelCountPill = h('span', { class: 'gg-ocr-model-meta dim' })
+    const fetchModelsBtn = h('button', { type: 'button', class: 'gg-ocr-fetch-btn', title: t('Fetch available models from endpoint') }, icon('refresh', 10), t('Fetch models'))
+    const modelFieldHead = h(
+      'div',
+      { class: 'gg-ocr-field-head' },
+      h('label', null, t('Model ID')),
+      modelCountPill,
+      h('span', { class: 'grow' }),
+      fetchModelsBtn
+    )
+
     const urlIn = h('input', { type: 'url', value: curCfg.url || '', placeholder: '' })
     const keyIn = h('input', {
       type: 'password',
@@ -7917,6 +7940,145 @@ async function aiSettingsSection() {
     const saveCfgBtn = h('button', { type: 'button', class: 'btn sm primary' }, icon('lock', 11), t('Save OCR config'))
     const testCfgBtn = h('button', { type: 'button', class: 'btn sm' }, icon('check', 11), t('Test connection'))
 
+    const getModelValue = () => (manualModelMode || modelOptions.length === 0 ? modelIn.value.trim() : modelSel.value === MANUAL_MODEL_VAL ? modelIn.value.trim() : String(modelSel.value || '').trim())
+
+    const renderModelPicker = () => {
+      const unique = []
+      const seen = new Set()
+      const pushId = (id) => {
+        const s = String(id || '').trim()
+        if (!s || seen.has(s)) return
+        seen.add(s)
+        unique.push(s)
+      }
+      if (currentModelValue) pushId(currentModelValue)
+      for (const m of modelOptions) pushId(m)
+
+      clear(modelSel)
+      for (const id of unique) {
+        modelSel.appendChild(h('option', { value: id, selected: id === (currentModelValue || unique[0]) }, id))
+      }
+      modelSel.appendChild(h('option', { value: MANUAL_MODEL_VAL }, t('Manual input…')))
+
+      const showManual = manualModelMode || unique.length === 0
+      modelSel.style.display = showManual ? 'none' : ''
+      modelManualWrap.style.display = showManual ? 'flex' : 'none'
+      backToListBtn.style.display = unique.length > 0 ? '' : 'none'
+      if (!showManual) {
+        const picked = currentModelValue && seen.has(currentModelValue) ? currentModelValue : unique[0] || ''
+        modelSel.value = picked
+        currentModelValue = picked
+        modelIn.value = picked
+      } else {
+        modelIn.value = currentModelValue
+      }
+
+      if (modelSource === 'remote' && modelOptions.length > 0) {
+        modelCountPill.textContent = t('{n} fetched', { n: modelOptions.length })
+        modelCountPill.className = 'gg-ocr-model-meta ok'
+      } else {
+        modelCountPill.textContent = ''
+        modelCountPill.className = 'gg-ocr-model-meta dim'
+      }
+    }
+
+    modelSel.addEventListener('change', () => {
+      if (modelSel.value === MANUAL_MODEL_VAL) {
+        manualModelMode = true
+        renderModelPicker()
+        modelIn.focus()
+        modelIn.select()
+      } else {
+        currentModelValue = modelSel.value
+        modelIn.value = currentModelValue
+      }
+    })
+    modelIn.addEventListener('input', () => {
+      currentModelValue = modelIn.value.trim()
+    })
+    backToListBtn.addEventListener('click', () => {
+      manualModelMode = false
+      renderModelPicker()
+    })
+
+    const getDraftPayload = () => ({
+      provider: provSel.value,
+      customName: provSel.value === 'custom' ? customNameIn.value.trim() : '',
+      protocol: protoSel.value,
+      model: getModelValue(),
+      url: urlIn.value.trim(),
+      apiKey: keyIn.value.trim()
+    })
+
+    const hasSameSavedKey = () => {
+      const isCust = provSel.value === 'custom'
+      const sameProvider = isCust ? curCfg.isCustom : curCfg.provider === provSel.value
+      return Boolean(sameProvider && curCfg.hasApiKey)
+    }
+
+    const fetchModels = async ({ silent = false, force = false } = {}) => {
+      if (fetchingModels) return
+      const draft = getDraftPayload()
+      const hasKey = Boolean(draft.apiKey || hasSameSavedKey())
+      const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(draft.url || providers.find((p) => p.id === draft.provider)?.defaultUrl || '')
+      const sig = `${draft.provider}|${draft.protocol}|${draft.url}|${draft.apiKey ? `k:${draft.apiKey.length}:${draft.apiKey.slice(-4)}` : hasSameSavedKey() ? 'saved' : 'none'}`
+      if (!force && sig === lastFetchedSig) return
+      if (silent && !hasKey && !isLocal) return
+
+      fetchingModels = true
+      fetchModelsBtn.disabled = true
+      append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetching…')])
+      if (!silent) {
+        cfgStatusEl.className = 'gg-ocr-cfg-status dim'
+        cfgStatusEl.textContent = t('Fetching available models from endpoint…')
+      }
+      try {
+        const r = await request('ai.ocrConfig', { action: 'models', ...draft }, 15000)
+        if (r?.ok && Array.isArray(r.models) && r.models.length > 0) {
+          modelOptions = r.models
+          modelSource = 'remote'
+          lastFetchedSig = sig
+          const wasEmpty = !currentModelValue
+          if (wasEmpty) currentModelValue = r.models[0]
+          manualModelMode = false
+          renderModelPicker()
+          if (!silent) {
+            cfgStatusEl.className = 'gg-ocr-cfg-status ok'
+            cfgStatusEl.textContent = t('Fetched {n} models from endpoint.', { n: r.models.length })
+          }
+        } else {
+          if (Array.isArray(r?.models) && r.models.length > 0) {
+            modelOptions = r.models
+            modelSource = 'preset'
+            renderModelPicker()
+          }
+          if (!silent) {
+            cfgStatusEl.className = 'gg-ocr-cfg-status err'
+            cfgStatusEl.textContent = r?.message || t('Could not fetch models from endpoint.')
+          }
+        }
+      } catch (e) {
+        if (!silent) {
+          cfgStatusEl.className = 'gg-ocr-cfg-status err'
+          cfgStatusEl.textContent = e.message
+        }
+      } finally {
+        fetchingModels = false
+        fetchModelsBtn.disabled = false
+        append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetch models')])
+      }
+    }
+
+    fetchModelsBtn.addEventListener('click', () => {
+      fetchModels({ silent: false, force: true })
+    })
+    keyIn.addEventListener('blur', () => {
+      if (keyIn.value.trim()) fetchModels({ silent: true })
+    })
+    urlIn.addEventListener('blur', () => {
+      if (urlIn.value.trim() && (keyIn.value.trim() || hasSameSavedKey())) fetchModels({ silent: true })
+    })
+
     const formBody = h(
       'div',
       { class: 'gg-ocr-cfg-body' },
@@ -7929,7 +8091,7 @@ async function aiSettingsSection() {
         'div',
         { class: 'gg-ocr-cfg-row' },
         h('div', { class: 'field' }, h('label', null, t('Provider')), provSel),
-        h('div', { class: 'field' }, h('label', null, t('Model ID')), modelIn)
+        h('div', { class: 'field' }, modelFieldHead, modelSel, modelManualWrap)
       ),
       customRow,
       h(
@@ -7946,6 +8108,9 @@ async function aiSettingsSection() {
       formBody.style.display = expanded ? '' : 'none'
       append(clear(toggleBtn), [expanded ? t('Collapse') : curCfg.configured ? t('Edit') : t('Configure'), icon('down', 10)])
       toggleBtn.classList.toggle('is-open', expanded)
+      if (expanded && (curCfg.configured || keyIn.value.trim())) {
+        fetchModels({ silent: true })
+      }
     }
     openOcrDrawer = (on) => {
       expanded = Boolean(on)
@@ -7956,7 +8121,7 @@ async function aiSettingsSection() {
       syncExpanded()
     })
 
-    const syncProvFields = () => {
+    const syncProvFields = ({ resetPresets = false } = {}) => {
       const pInfo = providers.find((p) => p.id === provSel.value) || providers[0] || {}
       const isCust = provSel.value === 'custom'
       customRow.style.display = isCust ? '' : 'none'
@@ -7972,35 +8137,36 @@ async function aiSettingsSection() {
         : t('Optional · Not configured')
       keyBadge.className = `pill ${curCfg.configured ? 'gg-ocr-pill-ok' : ''}`
       clearKeyBtn.disabled = !hasSavedKey
+      if (resetPresets) {
+        modelOptions = Array.isArray(pInfo.presetModels) ? [...pInfo.presetModels] : []
+        modelSource = 'preset'
+        lastFetchedSig = ''
+        currentModelValue = sameProvider && curCfg.model ? curCfg.model : pInfo.placeholderModel || ''
+        manualModelMode = modelOptions.length === 0
+        renderModelPicker()
+      }
       syncExpanded()
     }
-    provSel.addEventListener('change', syncProvFields)
-    syncProvFields()
+    provSel.addEventListener('change', () => {
+      syncProvFields({ resetPresets: true })
+      if (expanded) fetchModels({ silent: true })
+    })
+    syncProvFields({ resetPresets: true })
 
     const applySavedCfg = (next) => {
       curCfg = next
       keyIn.value = ''
       if (_aiReviewPrefsCache?.ocr) _aiReviewPrefsCache.ocr.configured = Boolean(next?.configured)
-      syncProvFields()
+      if (next?.model) currentModelValue = next.model
+      syncProvFields({ resetPresets: false })
+      renderModelPicker()
     }
 
     saveCfgBtn.addEventListener('click', async () => {
       saveCfgBtn.disabled = true
       clear(cfgStatusEl)
       try {
-        const saved = await request(
-          'ai.ocrConfig',
-          {
-            action: 'save',
-            provider: provSel.value,
-            customName: provSel.value === 'custom' ? customNameIn.value.trim() : '',
-            protocol: protoSel.value,
-            model: modelIn.value.trim(),
-            url: urlIn.value.trim(),
-            apiKey: keyIn.value.trim()
-          },
-          15000
-        )
+        const saved = await request('ai.ocrConfig', { action: 'save', ...getDraftPayload() }, 15000)
         applySavedCfg(saved)
         cfgStatusEl.className = 'gg-ocr-cfg-status ok'
         cfgStatusEl.textContent = t('Saved securely to ~/.opencodereview/config.json (chmod 0600)')
@@ -8017,15 +8183,16 @@ async function aiSettingsSection() {
     clearKeyBtn.addEventListener('click', async () => {
       clearKeyBtn.disabled = true
       try {
+        const draft = getDraftPayload()
         const saved = await request(
           'ai.ocrConfig',
           {
             action: 'save',
-            provider: provSel.value,
-            customName: provSel.value === 'custom' ? customNameIn.value.trim() : '',
-            protocol: protoSel.value,
-            model: modelIn.value.trim(),
-            url: urlIn.value.trim(),
+            provider: draft.provider,
+            customName: draft.customName,
+            protocol: draft.protocol,
+            model: draft.model,
+            url: draft.url,
             clearApiKey: true
           },
           15000
@@ -8037,7 +8204,7 @@ async function aiSettingsSection() {
       } catch (e) {
         toast(e.message, 'error')
       } finally {
-        syncProvFields()
+        syncProvFields({ resetPresets: false })
       }
     })
 
@@ -8046,9 +8213,17 @@ async function aiSettingsSection() {
       cfgStatusEl.className = 'gg-ocr-cfg-status dim'
       cfgStatusEl.textContent = t('Testing OCR LLM connection…')
       try {
-        const r = await request('ai.ocrConfig', { action: 'test' }, 30000)
+        const draft = getDraftPayload()
+        const hasUnsaved =
+          Boolean(draft.apiKey) ||
+          !curCfg.configured ||
+          (draft.provider === 'custom' ? !curCfg.isCustom : curCfg.provider !== draft.provider) ||
+          (draft.model || '') !== (curCfg.model || '') ||
+          (draft.url || '') !== (curCfg.url || '')
+        const r = await request('ai.ocrConfig', { action: 'test', ...draft }, 35000)
         cfgStatusEl.className = `gg-ocr-cfg-status ${r?.ok ? 'ok' : 'err'}`
-        cfgStatusEl.textContent = r?.message || (r?.ok ? t('Connection test passed') : t('Connection test failed'))
+        const baseMsg = r?.message || (r?.ok ? t('Connection test passed') : t('Connection test failed'))
+        cfgStatusEl.textContent = r?.ok && hasUnsaved ? `${baseMsg}\n${t('Test passed — click "Save OCR config" to apply.')}` : baseMsg
       } catch (e) {
         cfgStatusEl.className = 'gg-ocr-cfg-status err'
         cfgStatusEl.textContent = e.message

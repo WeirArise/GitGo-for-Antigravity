@@ -13,6 +13,7 @@ import {
   buildOcrDelegatePrompt,
   collectOcrRulesContext,
   detectOcrStatus,
+  fetchOcrModels,
   readOcrConfigSafe,
   runOcrNativeReview,
   saveOcrConfigSafe,
@@ -5828,7 +5829,25 @@ Click to open Git Control`
       }
     }
     if (input?.action === 'test') {
-      return testOcrConnection({ env: BASE_ENV })
+      return testOcrConnection({
+        provider: input.provider || '',
+        customName: input.customName || '',
+        protocol: input.protocol || '',
+        model: input.model || '',
+        url: input.url || '',
+        apiKey: input.apiKey || '',
+        env: BASE_ENV
+      })
+    }
+    if (input?.action === 'models') {
+      return fetchOcrModels({
+        provider: input.provider || '',
+        customName: input.customName || '',
+        protocol: input.protocol || '',
+        url: input.url || '',
+        apiKey: input.apiKey || '',
+        env: BASE_ENV
+      })
     }
     return readOcrConfigSafe({ env: BASE_ENV })
   })

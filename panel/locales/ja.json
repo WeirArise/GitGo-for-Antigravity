@@ -1962,5 +1962,16 @@
   "Collapse": "閉じる",
   "Configure": "設定",
   "Enter API Key (0600 local only)": "API キーを入力（ローカル 0600 保存）",
-  "Optional · Not configured": "任意・未設定"
+  "Optional · Not configured": "任意・未設定",
+  "Fetch models": "モデル取得",
+  "Fetching…": "取得中…",
+  "Fetch available models from endpoint": "エンドポイントから利用可能なモデル一覧を取得",
+  "Fetching available models from endpoint…": "エンドポイントからモデル一覧を取得中…",
+  "Fetched {n} models from endpoint.": "{n} 件のモデルを取得しました。ドロップダウンから選択できます。",
+  "Could not fetch models from endpoint.": "モデル一覧を取得できませんでした（プリセットまたは手入力を使用）。",
+  "{n} fetched": "{n} 件取得",
+  "Manual input…": "手動入力…",
+  "Switch back to model list": "モデル一覧へ戻る",
+  "List": "一覧",
+  "Test passed — click \"Save OCR config\" to apply.": "接続成功 — 適用するには「OCR 設定を保存」を押してください。"
 }

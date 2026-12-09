@@ -521,3 +521,104 @@ test('sync-plugin: verifyRequiredFiles catches stripped node_modules/*/dist & pa
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('ocr-bridge: normalizeOcrBaseUrl, fetchOcrModels (/models + fallback) & unsaved draft testOcrConnection', async () => {
+  const {
+    normalizeOcrBaseUrl,
+    parseOcrModelsPayload,
+    fetchOcrModels,
+    testOcrConnection,
+    getOcrConfigFile
+  } = await import(pathToFileURL(path.join(ROOT, 'worker/ocr-bridge.mjs')).href)
+
+  // 1. Base URL normalization
+  assert.equal(normalizeOcrBaseUrl('https://api.example.com/v1/chat/completions/'), 'https://api.example.com/v1')
+  assert.equal(normalizeOcrBaseUrl('https://api.example.com/v1/models'), 'https://api.example.com/v1')
+  assert.equal(normalizeOcrBaseUrl('https://api.anthropic.com/v1/messages'), 'https://api.anthropic.com/v1')
+
+  // 2. Payload parsing across OpenAI / Gemini / dedup
+  assert.deepEqual(
+    parseOcrModelsPayload({ data: [{ id: 'deepseek-v4.1-flash-1017' }, { id: 'qwen3-coder-plus' }, { id: 'deepseek-v4.1-flash-1017' }] }),
+    ['deepseek-v4.1-flash-1017', 'qwen3-coder-plus']
+  )
+  assert.deepEqual(
+    parseOcrModelsPayload({ models: [{ name: 'models/gemini-2.5-pro' }, { name: 'models/gemini-2.5-flash' }] }),
+    ['gemini-2.5-pro', 'gemini-2.5-flash']
+  )
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gitgo-ocr-models-'))
+  try {
+    // 3. Missing key returns curated presets without throwing
+    const noKeyRes = await fetchOcrModels({ provider: 'dashscope', homedir: tmpHome, env: {} })
+    assert.equal(noKeyRes.ok, false)
+    assert.equal(noKeyRes.needsApiKey, true)
+    assert.ok(noKeyRes.models.includes('qwen3-coder-plus'))
+
+    // 4. OpenAI-compatible remote fetch with 404 -> /v1/models fallback
+    const calledUrls = []
+    const mockFetch = async (url, opts) => {
+      calledUrls.push({ url, auth: opts?.headers?.Authorization })
+      if (url === 'https://gw.example.com/models') {
+        return { ok: false, status: 404, text: async () => 'not found' }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ data: [{ id: 'deepseek-v4.1-flash-1017' }, { id: 'qwen3-coder-plus' }] })
+      }
+    }
+    const fetched = await fetchOcrModels({
+      provider: 'dashscope',
+      url: 'https://gw.example.com/chat/completions',
+      apiKey: 'sk-live-secret-1234567890',
+      homedir: tmpHome,
+      env: {},
+      fetchImpl: mockFetch
+    })
+    assert.equal(fetched.ok, true)
+    assert.equal(fetched.source, 'remote')
+    assert.deepEqual(fetched.models, ['deepseek-v4.1-flash-1017', 'qwen3-coder-plus'])
+    assert.deepEqual(
+      calledUrls.map((c) => c.url),
+      ['https://gw.example.com/models', 'https://gw.example.com/v1/models']
+    )
+    assert.equal(calledUrls[0].auth, 'Bearer sk-live-secret-1234567890')
+
+    // 5. testOcrConnection tests unsaved draft in isolated temp HOME without mutating real homedir
+    const fakeBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitgo-ocr-bin-'))
+    const fakeOcr = path.join(fakeBinDir, process.platform === 'win32' ? 'ocr.cmd' : 'ocr')
+    fs.writeFileSync(fakeOcr, process.platform === 'win32' ? '@echo v1.13.0\r\n' : '#!/bin/sh\necho v1.13.0\n', { mode: 0o755 })
+    let seenTempHome = ''
+    let seenCfg = null
+    try {
+      const mockRunner = async (_bin, args, opts) => {
+        if (args[0] === '--version') return { code: 0, stdout: 'v1.13.0', stderr: '' }
+        seenTempHome = opts.env.HOME
+        seenCfg = JSON.parse(fs.readFileSync(getOcrConfigFile(seenTempHome), 'utf8'))
+        return { code: 0, stdout: 'LLM test succeeded (deepseek-v4.1-flash-1017)', stderr: '' }
+      }
+      const testRes = await testOcrConnection({
+        provider: 'dashscope',
+        model: 'deepseek-v4.1-flash-1017',
+        url: 'https://gw.example.com/v1/chat/completions',
+        apiKey: 'sk-unsaved-key-999999',
+        homedir: tmpHome,
+        env: { PATH: fakeBinDir },
+        runner: mockRunner
+      })
+      assert.equal(testRes.ok, true)
+      assert.equal(testRes.testedDraft, true)
+      assert.equal(seenCfg?.provider, 'dashscope')
+      assert.equal(seenCfg?.providers?.dashscope?.model, 'deepseek-v4.1-flash-1017')
+      assert.equal(seenCfg?.providers?.dashscope?.url, 'https://gw.example.com/v1')
+      assert.equal(seenCfg?.providers?.dashscope?.api_key, 'sk-unsaved-key-999999')
+      // Real homedir untouched & isolated temp dir cleaned up
+      assert.equal(fs.existsSync(getOcrConfigFile(tmpHome)), false)
+      assert.equal(fs.existsSync(seenTempHome), false)
+    } finally {
+      fs.rmSync(fakeBinDir, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true })
+  }
+})

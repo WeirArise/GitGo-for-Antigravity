@@ -1962,5 +1962,16 @@
   "Collapse": "收起",
   "Configure": "配置",
   "Enter API Key (0600 local only)": "输入 API Key（仅本机 0600 保存）",
-  "Optional · Not configured": "可选 · 未配置"
+  "Optional · Not configured": "可选 · 未配置",
+  "Fetch models": "拉取模型",
+  "Fetching…": "拉取中…",
+  "Fetch available models from endpoint": "从当前接口自动拉取可用模型列表",
+  "Fetching available models from endpoint…": "正在从接口拉取可用模型列表…",
+  "Fetched {n} models from endpoint.": "已自动拉取 {n} 个可用模型，可直接下拉选择。",
+  "Could not fetch models from endpoint.": "未能从接口拉取模型列表，已保留预设/手动输入。",
+  "{n} fetched": "已拉取 {n}",
+  "Manual input…": "手动输入其他模型…",
+  "Switch back to model list": "切换回模型下拉列表",
+  "List": "列表",
+  "Test passed — click \"Save OCR config\" to apply.": "连通性正常 — 别忘了点击「保存 OCR 配置」以保存生效。"
 }

@@ -11,7 +11,7 @@
 // =========================================================================
 
 import { spawn } from 'node:child_process'
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -22,21 +22,21 @@ export const OCR_EFFORTS = new Set(['low', 'medium', 'high'])
 export const OCR_PROTOCOLS = new Set(['openai', 'anthropic', 'openai-responses'])
 
 export const OCR_BUILTIN_PROVIDERS = [
-  { id: 'anthropic', label: 'Anthropic (Claude)', protocol: 'anthropic', defaultUrl: 'https://api.anthropic.com', placeholderModel: 'claude-sonnet-4-6' },
-  { id: 'openai', label: 'OpenAI (Chat Completions)', protocol: 'openai', defaultUrl: 'https://api.openai.com/v1', placeholderModel: 'gpt-4.1' },
-  { id: 'openai-responses', label: 'OpenAI (Responses API)', protocol: 'openai-responses', defaultUrl: 'https://api.openai.com/v1', placeholderModel: 'gpt-5.4' },
-  { id: 'gemini', label: 'Google Gemini', protocol: 'openai', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', placeholderModel: 'gemini-2.5-pro' },
-  { id: 'deepseek', label: 'DeepSeek', protocol: 'openai', defaultUrl: 'https://api.deepseek.com', placeholderModel: 'deepseek-chat' },
-  { id: 'dashscope', label: '阿里云百炼 (DashScope)', protocol: 'openai', defaultUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', placeholderModel: 'qwen3-coder-plus' },
-  { id: 'dashscope-tokenplan', label: '阿里云百炼 TokenPlan', protocol: 'openai', defaultUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', placeholderModel: 'qwen3.6-plus' },
-  { id: 'volcengine', label: '火山方舟 (Volcengine)', protocol: 'openai', defaultUrl: 'https://ark.cn-beijing.volces.com/api/v3', placeholderModel: 'doubao-seed-code' },
-  { id: 'kimi', label: 'Moonshot Kimi', protocol: 'openai', defaultUrl: 'https://api.moonshot.cn/v1', placeholderModel: 'kimi-k2-0905-preview' },
-  { id: 'z-ai', label: '智谱 GLM (Z.AI)', protocol: 'openai', defaultUrl: 'https://open.bigmodel.cn/api/paas/v4', placeholderModel: 'glm-4.7' },
-  { id: 'minimax-cn', label: 'MiniMax (国内)', protocol: 'openai', defaultUrl: 'https://api.minimaxi.com/v1', placeholderModel: 'MiniMax-M2.5' },
-  { id: 'siliconflow-cn', label: '硅基流动 (SiliconFlow)', protocol: 'openai', defaultUrl: 'https://api.siliconflow.cn/v1', placeholderModel: 'Pro/deepseek-ai/DeepSeek-V3' },
-  { id: 'openrouter', label: 'OpenRouter', protocol: 'openai', defaultUrl: 'https://openrouter.ai/api/v1', placeholderModel: 'anthropic/claude-sonnet-4' },
-  { id: 'litellm', label: 'LiteLLM 本地/自建代理', protocol: 'openai', defaultUrl: 'http://localhost:4000/v1', placeholderModel: 'openai/gpt-4.1' },
-  { id: 'custom', label: '自定义 OpenAI / Anthropic 兼容网关', protocol: 'openai', defaultUrl: '', placeholderModel: 'model-id' }
+  { id: 'anthropic', label: 'Anthropic (Claude)', protocol: 'anthropic', defaultUrl: 'https://api.anthropic.com', placeholderModel: 'claude-sonnet-4-6', presetModels: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'] },
+  { id: 'openai', label: 'OpenAI (Chat Completions)', protocol: 'openai', defaultUrl: 'https://api.openai.com/v1', placeholderModel: 'gpt-4.1', presetModels: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o', 'o4-mini'] },
+  { id: 'openai-responses', label: 'OpenAI (Responses API)', protocol: 'openai-responses', defaultUrl: 'https://api.openai.com/v1', placeholderModel: 'gpt-5.4', presetModels: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-4.1', 'o4-mini'] },
+  { id: 'gemini', label: 'Google Gemini', protocol: 'openai', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', placeholderModel: 'gemini-2.5-pro', presetModels: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+  { id: 'deepseek', label: 'DeepSeek', protocol: 'openai', defaultUrl: 'https://api.deepseek.com', placeholderModel: 'deepseek-chat', presetModels: ['deepseek-chat', 'deepseek-reasoner'] },
+  { id: 'dashscope', label: '阿里云百炼 (DashScope)', protocol: 'openai', defaultUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', placeholderModel: 'qwen3-coder-plus', presetModels: ['qwen3-coder-plus', 'qwen3-max', 'qwen-plus', 'deepseek-v3', 'deepseek-r1'] },
+  { id: 'dashscope-tokenplan', label: '阿里云百炼 TokenPlan', protocol: 'openai', defaultUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', placeholderModel: 'qwen3.6-plus', presetModels: ['qwen3.6-plus', 'qwen3-coder-plus', 'qwen3-max'] },
+  { id: 'volcengine', label: '火山方舟 (Volcengine)', protocol: 'openai', defaultUrl: 'https://ark.cn-beijing.volces.com/api/v3', placeholderModel: 'doubao-seed-code', presetModels: ['doubao-seed-code', 'deepseek-v3', 'deepseek-r1'] },
+  { id: 'kimi', label: 'Moonshot Kimi', protocol: 'openai', defaultUrl: 'https://api.moonshot.cn/v1', placeholderModel: 'kimi-k2-0905-preview', presetModels: ['kimi-k2-0905-preview', 'moonshot-v1-128k'] },
+  { id: 'z-ai', label: '智谱 GLM (Z.AI)', protocol: 'openai', defaultUrl: 'https://open.bigmodel.cn/api/paas/v4', placeholderModel: 'glm-4.7', presetModels: ['glm-4.7', 'glm-4.5', 'glm-4-plus'] },
+  { id: 'minimax-cn', label: 'MiniMax (国内)', protocol: 'openai', defaultUrl: 'https://api.minimaxi.com/v1', placeholderModel: 'MiniMax-M2.5', presetModels: ['MiniMax-M2.5', 'MiniMax-M2'] },
+  { id: 'siliconflow-cn', label: '硅基流动 (SiliconFlow)', protocol: 'openai', defaultUrl: 'https://api.siliconflow.cn/v1', placeholderModel: 'Pro/deepseek-ai/DeepSeek-V3', presetModels: ['Pro/deepseek-ai/DeepSeek-V3', 'Pro/deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-Coder-480B-A35B-Instruct'] },
+  { id: 'openrouter', label: 'OpenRouter', protocol: 'openai', defaultUrl: 'https://openrouter.ai/api/v1', placeholderModel: 'anthropic/claude-sonnet-4', presetModels: ['anthropic/claude-sonnet-4', 'openai/gpt-4.1', 'deepseek/deepseek-chat-v3-0324', 'google/gemini-2.5-pro'] },
+  { id: 'litellm', label: 'LiteLLM 本地/自建代理', protocol: 'openai', defaultUrl: 'http://localhost:4000/v1', placeholderModel: 'openai/gpt-4.1', presetModels: ['openai/gpt-4.1', 'anthropic/claude-sonnet-4-6'] },
+  { id: 'custom', label: '自定义 OpenAI / Anthropic 兼容网关', protocol: 'openai', defaultUrl: '', placeholderModel: 'model-id', presetModels: [] }
 ]
 const BUILTIN_PROVIDER_SET = new Set(OCR_BUILTIN_PROVIDERS.filter((p) => p.id !== 'custom').map((p) => p.id))
 
@@ -142,6 +142,64 @@ export function readOcrConfigSafe({ env = process.env, homedir = os.homedir() } 
   }
 }
 
+/** Normalize a user-supplied LLM Base URL (strip trailing slashes and accidental endpoint suffixes). */
+export function normalizeOcrBaseUrl(rawUrl) {
+  let u = String(rawUrl || '').trim()
+  if (!u) return ''
+  u = u.replace(/\/+$/, '')
+  u = u.replace(/\/(chat\/completions|completions|responses|messages|models)$/i, '')
+  u = u.replace(/\/+$/, '')
+  return u
+}
+
+function isLocalhostUrl(url) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i.test(String(url || '').trim())
+}
+
+/** Resolve effective OCR endpoint settings from an optional form draft + saved ~/.opencodereview/config.json. */
+function resolveOcrEffectiveDraft(
+  { provider = '', customName = '', protocol = '', model = '', url = '', apiKey = '' } = {},
+  { homedir = os.homedir(), env = process.env } = {}
+) {
+  const cfg = readRawOcrConfig(homedir)
+  const savedActive = String(cfg.provider || '').trim()
+  const rawProvider = String(provider || savedActive || '').trim()
+  const isCustom =
+    rawProvider === 'custom' ||
+    (Boolean(rawProvider) && !BUILTIN_PROVIDER_SET.has(rawProvider))
+  const targetName = isCustom
+    ? String(customName || (rawProvider && rawProvider !== 'custom' ? rawProvider : '') || (savedActive && !BUILTIN_PROVIDER_SET.has(savedActive) ? savedActive : '') || 'custom-gateway').trim()
+    : rawProvider
+  const providerMeta = OCR_BUILTIN_PROVIDERS.find((p) => p.id === (isCustom ? 'custom' : targetName)) || null
+  const savedEntry = (isCustom ? cfg.custom_providers?.[targetName] : cfg.providers?.[targetName]) || {}
+  const sameAsSaved = Boolean(targetName && savedActive === targetName)
+  const effectiveProtocol = isCustom
+    ? OCR_PROTOCOLS.has(String(protocol || '').trim())
+      ? String(protocol).trim()
+      : String(savedEntry.protocol || 'openai').trim()
+    : String(providerMeta?.protocol || 'openai')
+  const explicitUrl = normalizeOcrBaseUrl(url)
+  const savedUrl = normalizeOcrBaseUrl(savedEntry.url)
+  const baseUrl = explicitUrl || savedUrl || normalizeOcrBaseUrl(providerMeta?.defaultUrl || '')
+  const enteredKey = String(apiKey || '').trim()
+  const savedKey = String(savedEntry.api_key || '').trim()
+  const effectiveKey = enteredKey || (sameAsSaved || !provider ? savedKey : '') || (!provider ? String(env.OCR_LLM_TOKEN || env.ANTHROPIC_AUTH_TOKEN || '').trim() : '')
+  const effectiveModel = String(model || '').trim() || String(savedEntry.model || cfg.model || '').trim() || String(providerMeta?.placeholderModel || '')
+  const presets = Array.isArray(providerMeta?.presetModels) ? [...providerMeta.presetModels] : []
+  return {
+    rawProvider,
+    targetName,
+    isCustom,
+    providerMeta,
+    protocol: effectiveProtocol,
+    baseUrl,
+    explicitUrl,
+    apiKey: effectiveKey,
+    model: effectiveModel,
+    presets
+  }
+}
+
 /**
  * Safely persist OCR provider settings to `~/.opencodereview/config.json` with strict 0700/0600 permissions.
  * Writes directly in Node (atomic temp + rename) so API keys NEVER appear in process argv (`ps aux`).
@@ -156,7 +214,7 @@ export function saveOcrConfigSafe(
   if (!targetName || /[\r\n\0/\\]/.test(targetName) || targetName.startsWith('.') || targetName.endsWith('.') || targetName.includes('..')) {
     throw new Error('Invalid provider name')
   }
-  const cleanUrl = String(url || '').trim()
+  const cleanUrl = normalizeOcrBaseUrl(url)
   if (cleanUrl && !/^https?:\/\/[^\s]+$/i.test(cleanUrl)) {
     throw new Error('Base URL must start with http:// or https://')
   }
@@ -211,18 +269,231 @@ export function saveOcrConfigSafe(
   return readOcrConfigSafe({ env, homedir })
 }
 
-/** Run `ocr llm test` safely to verify configured endpoint connectivity without exposing secrets. */
-export async function testOcrConnection({ runner = execOcr, env = process.env } = {}) {
+/**
+ * Run `ocr llm test` safely to verify connectivity without exposing secrets.
+ * Supports testing unsaved form drafts by writing an isolated temporary 0600 HOME config
+ * so every provider protocol (OpenAI, DashScope, Anthropic, custom) is verified accurately
+ * without mutating `~/.opencodereview/config.json`.
+ */
+export async function testOcrConnection({
+  provider = '',
+  customName = '',
+  protocol = '',
+  model = '',
+  url = '',
+  apiKey = '',
+  runner = execOcr,
+  env = process.env,
+  homedir = os.homedir()
+} = {}) {
   const status = await detectOcrStatus({ fresh: true, runner, env })
   if (!status.available) {
     return { ok: false, message: `open-code-review (ocr) CLI not found. Install via: ${OCR_INSTALL_NPM}` }
   }
-  const r = await runner(status.bin, ['llm', 'test', '--color', 'never'], { timeout: 25_000, env })
-  const out = scrubSecretText((r.stdout || r.stderr || '').trim())
-  if (r.code === 0) {
-    return { ok: true, message: out || 'Connection test successful' }
+
+  const hasDraft = Boolean(
+    String(provider || '').trim() ||
+      String(apiKey || '').trim() ||
+      String(url || '').trim() ||
+      String(model || '').trim()
+  )
+
+  if (!hasDraft) {
+    const r = await runner(status.bin, ['llm', 'test', '--color', 'never'], { timeout: 25_000, env })
+    const out = scrubSecretText((r.stdout || r.stderr || '').trim())
+    if (r.code === 0) return { ok: true, message: out || 'Connection test successful' }
+    return { ok: false, message: out || `ocr llm test exited with code ${r.code}` }
   }
-  return { ok: false, message: out || `ocr llm test exited with code ${r.code}` }
+
+  const eff = resolveOcrEffectiveDraft({ provider, customName, protocol, model, url, apiKey }, { homedir, env })
+  if (!eff.targetName) {
+    return { ok: false, message: 'Please select a provider before testing connection.' }
+  }
+  if (eff.isCustom && !eff.baseUrl) {
+    return { ok: false, message: 'Custom provider requires a Base URL (e.g. https://api.example.com/v1).' }
+  }
+  if (!eff.apiKey && eff.targetName !== 'litellm' && eff.targetName !== 'bedrock' && eff.targetName !== 'chatgpt' && !isLocalhostUrl(eff.baseUrl)) {
+    return { ok: false, message: 'Please enter an API Key before testing connection.' }
+  }
+
+  const tmpHome = mkdtempSync(path.join(os.tmpdir(), 'gitgo-ocr-test-'))
+  try {
+    try {
+      chmodSync(tmpHome, 0o700)
+    } catch {}
+    saveOcrConfigSafe(
+      {
+        provider: eff.isCustom ? 'custom' : eff.targetName,
+        customName: eff.isCustom ? eff.targetName : '',
+        protocol: eff.protocol,
+        model: eff.model,
+        url: eff.explicitUrl || (eff.isCustom ? eff.baseUrl : ''),
+        apiKey: eff.apiKey
+      },
+      { homedir: tmpHome, env }
+    )
+    const testEnv = { ...env, HOME: tmpHome, USERPROFILE: tmpHome }
+    delete testEnv.OCR_LLM_URL
+    delete testEnv.OCR_LLM_TOKEN
+    delete testEnv.OCR_LLM_MODEL
+    delete testEnv.ANTHROPIC_BASE_URL
+    delete testEnv.ANTHROPIC_AUTH_TOKEN
+    delete testEnv.ANTHROPIC_MODEL
+
+    const r = await runner(status.bin, ['llm', 'test', '--color', 'never'], { timeout: 25_000, env: testEnv })
+    const out = scrubSecretText((r.stdout || r.stderr || '').trim())
+    if (r.code === 0) {
+      return { ok: true, testedDraft: true, message: out || 'Connection test successful' }
+    }
+    return { ok: false, testedDraft: true, message: out || `ocr llm test exited with code ${r.code}` }
+  } catch (e) {
+    return { ok: false, testedDraft: true, message: scrubSecretText(e?.message || 'Connection test failed') }
+  } finally {
+    try {
+      rmSync(tmpHome, { recursive: true, force: true })
+    } catch {}
+    resetOcrDetectCache()
+  }
+}
+
+/** Parse OpenAI / Anthropic / Gemini / Ollama `/models` JSON responses into deduplicated model IDs. */
+export function parseOcrModelsPayload(payload) {
+  const rawList = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.models)
+        ? payload.models
+        : []
+  const seen = new Set()
+  const out = []
+  for (const item of rawList) {
+    let id = ''
+    if (typeof item === 'string') id = item.trim()
+    else if (item && typeof item === 'object') id = String(item.id || item.name || item.model || '').trim()
+    if (!id) continue
+    id = id.replace(/^models\//, '')
+    if (!seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+      if (out.length >= 200) break
+    }
+  }
+  return out
+}
+
+/**
+ * Fetch available model IDs from the configured or draft LLM endpoint (`/models`),
+ * falling back cleanly to curated provider presets when the endpoint doesn't expose `/models`.
+ */
+export async function fetchOcrModels({
+  provider = '',
+  customName = '',
+  protocol = '',
+  url = '',
+  apiKey = '',
+  homedir = os.homedir(),
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  timeout = 10_000
+} = {}) {
+  const eff = resolveOcrEffectiveDraft({ provider, customName, protocol, url, apiKey }, { homedir, env })
+  if (!eff.baseUrl || !/^https?:\/\/[^\s]+$/i.test(eff.baseUrl)) {
+    return {
+      ok: false,
+      source: 'preset',
+      models: eff.presets,
+      message: 'Please enter a valid Base URL (http:// or https://) to fetch models.'
+    }
+  }
+  if (!eff.apiKey && !isLocalhostUrl(eff.baseUrl)) {
+    return {
+      ok: false,
+      source: 'preset',
+      needsApiKey: true,
+      models: eff.presets,
+      message: 'Enter an API Key to fetch live models (showing built-in presets).'
+    }
+  }
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      source: 'preset',
+      models: eff.presets,
+      message: 'HTTP fetch is unavailable in this Node runtime.'
+    }
+  }
+
+  const isAnthropic = eff.protocol === 'anthropic'
+  const candidates = []
+  if (isAnthropic) {
+    if (/\/v\d+$/i.test(eff.baseUrl)) candidates.push(`${eff.baseUrl}/models`)
+    else {
+      candidates.push(`${eff.baseUrl}/v1/models`)
+      candidates.push(`${eff.baseUrl}/models`)
+    }
+  } else {
+    candidates.push(`${eff.baseUrl}/models`)
+    if (!/\/(v\d+|v\d+beta|openai|compatible-mode\/v\d+)$/i.test(eff.baseUrl)) {
+      candidates.push(`${eff.baseUrl}/v1/models`)
+    }
+  }
+
+  const headers = isAnthropic
+    ? {
+        Accept: 'application/json',
+        'anthropic-version': '2023-06-01',
+        ...(eff.apiKey ? { 'x-api-key': eff.apiKey } : {})
+      }
+    : {
+        Accept: 'application/json',
+        ...(eff.apiKey ? { Authorization: `Bearer ${eff.apiKey}` } : {})
+      }
+
+  let lastErr = ''
+  for (const endpoint of candidates) {
+    try {
+      const res = await fetchImpl(endpoint, {
+        method: 'GET',
+        headers,
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeout) : undefined
+      })
+      const text = await res.text()
+      if (!res.ok) {
+        const snippet = scrubSecretText(text.replace(/\s+/g, ' ').trim().slice(0, 180))
+        lastErr = `HTTP ${res.status}${snippet ? `: ${snippet}` : ''}`
+        if (res.status === 404 && candidates.length > 1) continue
+        break
+      }
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {
+        lastErr = 'Invalid JSON response from /models endpoint'
+        continue
+      }
+      const models = parseOcrModelsPayload(json)
+      if (models.length > 0) {
+        return {
+          ok: true,
+          source: 'remote',
+          count: models.length,
+          models,
+          endpoint
+        }
+      }
+      lastErr = 'Endpoint returned an empty model list'
+    } catch (e) {
+      lastErr = scrubSecretText(e?.name === 'TimeoutError' ? `Request timed out after ${Math.round(timeout / 1000)}s` : e?.message || 'Failed to fetch models')
+    }
+  }
+
+  return {
+    ok: false,
+    source: 'preset',
+    models: eff.presets,
+    message: lastErr || 'Could not fetch remote model list (using built-in presets).'
+  }
 }
 
 /** Validate a git ref / hash passed to `ocr` so flag injection (leading `-`) is rejected. */
