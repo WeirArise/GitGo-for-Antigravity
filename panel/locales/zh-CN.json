@@ -1973,5 +1973,10 @@
   "Manual input…": "手动输入其他模型…",
   "Switch back to model list": "切换回模型下拉列表",
   "List": "列表",
-  "Test passed — click \"Save OCR config\" to apply.": "连通性正常 — 别忘了点击「保存 OCR 配置」以保存生效。"
+  "Test passed — click \"Save OCR config\" to apply.": "连通性正常 — 别忘了点击「保存 OCR 配置」以保存生效。",
+  "Search models or press Enter…": "搜索模型名称，或回车直接使用…",
+  "Clear search": "清除搜索",
+  "Select or search a model…": "选择或搜索模型…",
+  "Use custom model: {model}": "使用自定义模型：{model}",
+  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "暂无模型 — 在上方输入模型名按回车，或点「拉取模型」。"
 }

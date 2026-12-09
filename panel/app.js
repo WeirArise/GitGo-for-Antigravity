@@ -7876,7 +7876,6 @@ async function aiSettingsSection() {
     let curCfg = ocrCfgInit
     let expanded = curEng === 'ocr-native' && !curCfg.configured
     const providers = Array.isArray(curCfg.providers) && curCfg.providers.length ? curCfg.providers : []
-    const MANUAL_MODEL_VAL = '__manual__'
     const provSel = h(
       'select',
       null,
@@ -7899,15 +7898,45 @@ async function aiSettingsSection() {
 
     let modelOptions = []
     let modelSource = 'preset'
-    let manualModelMode = false
     let currentModelValue = curCfg.model || ''
     let lastFetchedSig = ''
     let fetchingModels = false
+    let fetchInteractive = false
+    let modelPopOpen = false
+    let modelHiIdx = 0
+    let modelPlaceholder = 'deepseek-chat'
+    let outsideClickHandler = null
 
-    const modelSel = h('select', { class: 'gg-ocr-model-sel' })
-    const modelIn = h('input', { type: 'text', value: currentModelValue, placeholder: 'deepseek-chat' })
-    const backToListBtn = h('button', { type: 'button', class: 'btn sm gg-ocr-model-back', title: t('Switch back to model list') }, t('List'))
-    const modelManualWrap = h('div', { class: 'gg-ocr-model-manual' }, modelIn, backToListBtn)
+    const modelTriggerVal = h('span', { class: 'gg-ocr-model-val' })
+    const modelTrigger = h(
+      'button',
+      {
+        type: 'button',
+        class: 'gg-ocr-model-trigger',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': 'false'
+      },
+      modelTriggerVal,
+      icon('down', 11)
+    )
+    const modelSearchIn = h('input', {
+      type: 'text',
+      class: 'gg-ocr-model-q',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: t('Search models or press Enter…')
+    })
+    const modelSearchCount = h('span', { class: 'gg-ocr-model-qcount dim' })
+    const modelSearchClear = h('button', { type: 'button', class: 'gg-ocr-model-qclear', title: t('Clear search'), style: { display: 'none' } }, '×')
+    const modelListEl = h('div', { class: 'gg-ocr-model-list', role: 'listbox' })
+    const modelPop = h(
+      'div',
+      { class: 'gg-ocr-model-pop', style: { display: 'none' } },
+      h('div', { class: 'gg-ocr-model-search' }, icon('search', 12), modelSearchIn, modelSearchCount, modelSearchClear),
+      modelListEl
+    )
+    const modelWrap = h('div', { class: 'gg-ocr-model-wrap' }, modelTrigger, modelPop)
+
     const modelCountPill = h('span', { class: 'gg-ocr-model-meta dim' })
     const fetchModelsBtn = h('button', { type: 'button', class: 'gg-ocr-fetch-btn', title: t('Fetch available models from endpoint') }, icon('refresh', 10), t('Fetch models'))
     const modelFieldHead = h(
@@ -7940,9 +7969,9 @@ async function aiSettingsSection() {
     const saveCfgBtn = h('button', { type: 'button', class: 'btn sm primary' }, icon('lock', 11), t('Save OCR config'))
     const testCfgBtn = h('button', { type: 'button', class: 'btn sm' }, icon('check', 11), t('Test connection'))
 
-    const getModelValue = () => (manualModelMode || modelOptions.length === 0 ? modelIn.value.trim() : modelSel.value === MANUAL_MODEL_VAL ? modelIn.value.trim() : String(modelSel.value || '').trim())
+    const getModelValue = () => String(currentModelValue || '').trim()
 
-    const renderModelPicker = () => {
+    const getAllUniqueModels = () => {
       const unique = []
       const seen = new Set()
       const pushId = (id) => {
@@ -7953,26 +7982,14 @@ async function aiSettingsSection() {
       }
       if (currentModelValue) pushId(currentModelValue)
       for (const m of modelOptions) pushId(m)
+      return unique
+    }
 
-      clear(modelSel)
-      for (const id of unique) {
-        modelSel.appendChild(h('option', { value: id, selected: id === (currentModelValue || unique[0]) }, id))
-      }
-      modelSel.appendChild(h('option', { value: MANUAL_MODEL_VAL }, t('Manual input…')))
-
-      const showManual = manualModelMode || unique.length === 0
-      modelSel.style.display = showManual ? 'none' : ''
-      modelManualWrap.style.display = showManual ? 'flex' : 'none'
-      backToListBtn.style.display = unique.length > 0 ? '' : 'none'
-      if (!showManual) {
-        const picked = currentModelValue && seen.has(currentModelValue) ? currentModelValue : unique[0] || ''
-        modelSel.value = picked
-        currentModelValue = picked
-        modelIn.value = picked
-      } else {
-        modelIn.value = currentModelValue
-      }
-
+    const syncModelTrigger = () => {
+      const val = getModelValue()
+      modelTriggerVal.textContent = val || modelPlaceholder || t('Select or search a model…')
+      modelTriggerVal.classList.toggle('is-placeholder', !val)
+      modelTrigger.title = val || modelPlaceholder || ''
       if (modelSource === 'remote' && modelOptions.length > 0) {
         modelCountPill.textContent = t('{n} fetched', { n: modelOptions.length })
         modelCountPill.className = 'gg-ocr-model-meta ok'
@@ -7982,24 +7999,186 @@ async function aiSettingsSection() {
       }
     }
 
-    modelSel.addEventListener('change', () => {
-      if (modelSel.value === MANUAL_MODEL_VAL) {
-        manualModelMode = true
-        renderModelPicker()
-        modelIn.focus()
-        modelIn.select()
-      } else {
-        currentModelValue = modelSel.value
-        modelIn.value = currentModelValue
+    const closeModelPop = ({ restoreFocus = false } = {}) => {
+      if (!modelPopOpen) return
+      modelPopOpen = false
+      modelPop.style.display = 'none'
+      modelPop.classList.remove('is-up')
+      modelTrigger.classList.remove('is-open')
+      modelTrigger.setAttribute('aria-expanded', 'false')
+      if (outsideClickHandler) {
+        document.removeEventListener('mousedown', outsideClickHandler, true)
+        outsideClickHandler = null
+      }
+      if (restoreFocus) modelTrigger.focus()
+    }
+
+    const selectModelId = (id) => {
+      currentModelValue = String(id || '').trim()
+      syncModelTrigger()
+      closeModelPop({ restoreFocus: true })
+    }
+
+    let renderedOptEls = []
+    let renderedOptVals = []
+
+    const syncHighlight = (scroll = false) => {
+      for (let i = 0; i < renderedOptEls.length; i++) {
+        renderedOptEls[i].classList.toggle('is-hi', i === modelHiIdx)
+      }
+      if (scroll && renderedOptEls[modelHiIdx]) {
+        renderedOptEls[modelHiIdx].scrollIntoView({ block: 'nearest' })
+      }
+    }
+
+    const renderModelList = () => {
+      const all = getAllUniqueModels()
+      const rawQ = modelSearchIn.value.trim()
+      const tokens = rawQ ? rawQ.toLowerCase().split(/\s+/).filter(Boolean) : []
+      const filtered = tokens.length
+        ? all.filter((id) => {
+            const low = id.toLowerCase()
+            return tokens.every((tk) => low.includes(tk))
+          })
+        : all
+
+      modelSearchClear.style.display = rawQ ? '' : 'none'
+      modelSearchCount.textContent = tokens.length ? `${filtered.length}/${all.length}` : all.length ? `${all.length}` : ''
+
+      clear(modelListEl)
+      renderedOptEls = []
+      renderedOptVals = []
+
+      const cur = getModelValue()
+      for (const id of filtered) {
+        const isCur = id === cur
+        const idx = renderedOptVals.length
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            role: 'option',
+            class: `gg-ocr-model-opt${isCur ? ' is-cur' : ''}`,
+            'aria-selected': isCur ? 'true' : 'false',
+            title: id,
+            onMouseEnter: () => {
+              modelHiIdx = idx
+              syncHighlight()
+            },
+            onClick: () => selectModelId(id)
+          },
+          h('span', { class: 'gg-ocr-model-opt-id' }, id),
+          isCur ? icon('check', 11) : null
+        )
+        renderedOptEls.push(btn)
+        renderedOptVals.push(id)
+        modelListEl.appendChild(btn)
+      }
+
+      if (rawQ && !all.includes(rawQ)) {
+        const idx = renderedOptVals.length
+        const customBtn = h(
+          'button',
+          {
+            type: 'button',
+            role: 'option',
+            class: 'gg-ocr-model-opt is-custom',
+            title: rawQ,
+            onMouseEnter: () => {
+              modelHiIdx = idx
+              syncHighlight()
+            },
+            onClick: () => selectModelId(rawQ)
+          },
+          h('span', { class: 'gg-ocr-model-opt-id' }, t('Use custom model: {model}', { model: rawQ }))
+        )
+        renderedOptEls.push(customBtn)
+        renderedOptVals.push(rawQ)
+        modelListEl.appendChild(customBtn)
+      }
+
+      if (!renderedOptEls.length) {
+        modelListEl.appendChild(
+          h(
+            'div',
+            { class: 'gg-ocr-model-empty dim' },
+            t('No models yet — type a model ID above and press Enter, or click "Fetch models".')
+          )
+        )
+      }
+
+      const curIdx = renderedOptVals.indexOf(cur)
+      modelHiIdx = !tokens.length && curIdx >= 0 ? curIdx : 0
+      syncHighlight()
+    }
+
+    const openModelPop = () => {
+      if (modelPopOpen) return
+      modelPopOpen = true
+      modelSearchIn.value = ''
+      renderModelList()
+      const rect = modelWrap.getBoundingClientRect()
+      const spaceBelow = window.innerHeight - rect.bottom
+      modelPop.classList.toggle('is-up', spaceBelow < 240 && rect.top > 240)
+      modelPop.style.display = 'flex'
+      modelTrigger.classList.add('is-open')
+      modelTrigger.setAttribute('aria-expanded', 'true')
+      outsideClickHandler = (ev) => {
+        if (!modelWrap.isConnected || !modelWrap.contains(ev.target)) {
+          closeModelPop()
+        }
+      }
+      document.addEventListener('mousedown', outsideClickHandler, true)
+      requestAnimationFrame(() => {
+        modelSearchIn.focus()
+        if (renderedOptEls[modelHiIdx]) renderedOptEls[modelHiIdx].scrollIntoView({ block: 'nearest' })
+      })
+    }
+
+    modelTrigger.addEventListener('click', () => {
+      if (modelPopOpen) closeModelPop()
+      else openModelPop()
+    })
+    modelSearchIn.addEventListener('input', () => {
+      renderModelList()
+    })
+    modelSearchClear.addEventListener('click', () => {
+      modelSearchIn.value = ''
+      renderModelList()
+      modelSearchIn.focus()
+    })
+    modelSearchIn.addEventListener('keydown', (ev) => {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault()
+        if (renderedOptEls.length) {
+          modelHiIdx = (modelHiIdx + 1) % renderedOptEls.length
+          syncHighlight(true)
+        }
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault()
+        if (renderedOptEls.length) {
+          modelHiIdx = (modelHiIdx - 1 + renderedOptEls.length) % renderedOptEls.length
+          syncHighlight(true)
+        }
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault()
+        if (renderedOptVals[modelHiIdx]) {
+          selectModelId(renderedOptVals[modelHiIdx])
+        } else if (modelSearchIn.value.trim()) {
+          selectModelId(modelSearchIn.value.trim())
+        }
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault()
+        closeModelPop({ restoreFocus: true })
       }
     })
-    modelIn.addEventListener('input', () => {
-      currentModelValue = modelIn.value.trim()
-    })
-    backToListBtn.addEventListener('click', () => {
-      manualModelMode = false
-      renderModelPicker()
-    })
+
+    const renderModelPicker = () => {
+      const all = getAllUniqueModels()
+      if (!currentModelValue && all.length > 0) currentModelValue = all[0]
+      syncModelTrigger()
+      if (modelPopOpen) renderModelList()
+    }
 
     const getDraftPayload = () => ({
       provider: provSel.value,
@@ -8017,7 +8196,16 @@ async function aiSettingsSection() {
     }
 
     const fetchModels = async ({ silent = false, force = false } = {}) => {
-      if (fetchingModels) return
+      if (fetchingModels) {
+        if (!silent) {
+          fetchInteractive = true
+          fetchModelsBtn.disabled = true
+          append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetching…')])
+          cfgStatusEl.className = 'gg-ocr-cfg-status dim'
+          cfgStatusEl.textContent = t('Fetching available models from endpoint…')
+        }
+        return
+      }
       const draft = getDraftPayload()
       const hasKey = Boolean(draft.apiKey || hasSameSavedKey())
       const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(draft.url || providers.find((p) => p.id === draft.provider)?.defaultUrl || '')
@@ -8026,9 +8214,10 @@ async function aiSettingsSection() {
       if (silent && !hasKey && !isLocal) return
 
       fetchingModels = true
-      fetchModelsBtn.disabled = true
-      append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetching…')])
-      if (!silent) {
+      fetchInteractive = !silent
+      if (fetchInteractive) {
+        fetchModelsBtn.disabled = true
+        append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetching…')])
         cfgStatusEl.className = 'gg-ocr-cfg-status dim'
         cfgStatusEl.textContent = t('Fetching available models from endpoint…')
       }
@@ -8038,13 +8227,12 @@ async function aiSettingsSection() {
           modelOptions = r.models
           modelSource = 'remote'
           lastFetchedSig = sig
-          const wasEmpty = !currentModelValue
-          if (wasEmpty) currentModelValue = r.models[0]
-          manualModelMode = false
+          if (!currentModelValue) currentModelValue = r.models[0]
           renderModelPicker()
-          if (!silent) {
+          if (fetchInteractive) {
             cfgStatusEl.className = 'gg-ocr-cfg-status ok'
             cfgStatusEl.textContent = t('Fetched {n} models from endpoint.', { n: r.models.length })
+            if (expanded) openModelPop()
           }
         } else {
           if (Array.isArray(r?.models) && r.models.length > 0) {
@@ -8052,18 +8240,19 @@ async function aiSettingsSection() {
             modelSource = 'preset'
             renderModelPicker()
           }
-          if (!silent) {
+          if (fetchInteractive) {
             cfgStatusEl.className = 'gg-ocr-cfg-status err'
             cfgStatusEl.textContent = r?.message || t('Could not fetch models from endpoint.')
           }
         }
       } catch (e) {
-        if (!silent) {
+        if (fetchInteractive) {
           cfgStatusEl.className = 'gg-ocr-cfg-status err'
           cfgStatusEl.textContent = e.message
         }
       } finally {
         fetchingModels = false
+        fetchInteractive = false
         fetchModelsBtn.disabled = false
         append(clear(fetchModelsBtn), [icon('refresh', 10), t('Fetch models')])
       }
@@ -8091,7 +8280,7 @@ async function aiSettingsSection() {
         'div',
         { class: 'gg-ocr-cfg-row' },
         h('div', { class: 'field' }, h('label', null, t('Provider')), provSel),
-        h('div', { class: 'field' }, modelFieldHead, modelSel, modelManualWrap)
+        h('div', { class: 'field' }, modelFieldHead, modelWrap)
       ),
       customRow,
       h(
@@ -8105,6 +8294,7 @@ async function aiSettingsSection() {
     )
 
     const syncExpanded = () => {
+      if (!expanded) closeModelPop()
       formBody.style.display = expanded ? '' : 'none'
       append(clear(toggleBtn), [expanded ? t('Collapse') : curCfg.configured ? t('Edit') : t('Configure'), icon('down', 10)])
       toggleBtn.classList.toggle('is-open', expanded)
@@ -8125,7 +8315,7 @@ async function aiSettingsSection() {
       const pInfo = providers.find((p) => p.id === provSel.value) || providers[0] || {}
       const isCust = provSel.value === 'custom'
       customRow.style.display = isCust ? '' : 'none'
-      modelIn.placeholder = pInfo.placeholderModel || 'model-id'
+      modelPlaceholder = pInfo.placeholderModel || 'model-id'
       urlIn.placeholder = isCust ? 'https://api.example.com/v1' : pInfo.defaultUrl ? t('Optional (default: {url})', { url: pInfo.defaultUrl }) : ''
       const sameProvider = isCust ? curCfg.isCustom : curCfg.provider === provSel.value
       const hasSavedKey = sameProvider && curCfg.hasApiKey
@@ -8142,7 +8332,7 @@ async function aiSettingsSection() {
         modelSource = 'preset'
         lastFetchedSig = ''
         currentModelValue = sameProvider && curCfg.model ? curCfg.model : pInfo.placeholderModel || ''
-        manualModelMode = modelOptions.length === 0
+        closeModelPop()
         renderModelPicker()
       }
       syncExpanded()

@@ -1973,5 +1973,10 @@
   "Manual input…": "手動入力…",
   "Switch back to model list": "モデル一覧へ戻る",
   "List": "一覧",
-  "Test passed — click \"Save OCR config\" to apply.": "接続成功 — 適用するには「OCR 設定を保存」を押してください。"
+  "Test passed — click \"Save OCR config\" to apply.": "接続成功 — 適用するには「OCR 設定を保存」を押してください。",
+  "Search models or press Enter…": "モデル名を検索、または Enter で直接指定…",
+  "Clear search": "検索をクリア",
+  "Select or search a model…": "モデルを選択または検索…",
+  "Use custom model: {model}": "カスタムモデルを使用: {model}",
+  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "モデルがありません — 上に入力して Enter、または「モデル取得」を押してください。"
 }
