@@ -514,6 +514,52 @@ html.light .menu { background: rgba(255, 255, 255, 0.94); box-shadow: 0 14px 36p
 .gg-ci-files-wrap { display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--line); background: var(--raised); overflow: hidden; }
 .gg-ci-files-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--card); }
 .gg-ci-files-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gg-ci-files-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.gg-ai-split { display: inline-flex; align-items: center; flex-shrink: 0; }
+.gg-ai-split .gg-ai-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 7px; }
+.gg-ai-split .gg-ai-split-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 6px; min-width: 22px; justify-content: center; }
+.gg-ai-split .gg-ai-split-caret::before { content: ""; display: inline-block; width: 1px; height: 11px; margin-right: 4px; background: color-mix(in srgb, var(--ren) 28%, var(--line)); }
+.gg-ai-split .gg-diff-ai-btn.is-busy { opacity: .65; cursor: progress; }
+.gg-ocr-report { display: flex; flex-direction: column; gap: 10px; }
+.gg-ocr-summary { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); font-size: 12px; line-height: 1.5; color: var(--t1); }
+.gg-ocr-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gg-ocr-list { display: flex; flex-direction: column; gap: 8px; }
+.gg-ocr-card { display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--line); border-left: 3px solid var(--mod); background: var(--raised); }
+.gg-ocr-card.sev-critical,
+.gg-ocr-card.sev-high { border-left-color: var(--del); }
+.gg-ocr-card.sev-low { border-left-color: var(--info); }
+.gg-ocr-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.gg-ocr-sev { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: .02em; background: color-mix(in srgb, var(--mod) 16%, transparent); color: var(--mod); }
+.gg-ocr-sev.sev-critical,
+.gg-ocr-sev.sev-high { background: color-mix(in srgb, var(--del) 16%, transparent); color: var(--del); }
+.gg-ocr-sev.sev-low { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info); }
+.gg-ocr-loc { font-size: 11.5px; }
+.gg-ocr-card-title { font-size: 12.5px; font-weight: 600; color: var(--t1); }
+.gg-ocr-card-msg { font-size: 12px; line-height: 1.5; color: var(--t1); white-space: pre-wrap; }
+.gg-ocr-card-sug { font-size: 11.5px; line-height: 1.45; color: var(--t2); padding: 6px 8px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); white-space: pre-wrap; }
+.gg-ocr-setup-card { padding: 12px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--ren) 35%, var(--line)); background: color-mix(in srgb, var(--ren) 6%, var(--raised)); }
+.gg-ocr-setup-title { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--t1); margin-bottom: 4px; }
+.gg-ocr-setup-desc { font-size: 11.5px; line-height: 1.5; }
+.gg-rv-mode-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gg-rv-mode-seg button { display: inline-flex; align-items: center; gap: 5px; }
+.gg-rv-engine-pill { font-size: 11px; color: var(--t2); }
+.gg-rv-chat { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--raised); }
+.gg-rv-chat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.gg-rv-chat-title { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--t1); }
+.gg-rv-chat-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gg-rv-chat-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
+.gg-rv-chat-list:empty { display: none; }
+.gg-rv-msg { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); font-size: 12px; line-height: 1.5; }
+.gg-rv-msg.is-user { border-color: color-mix(in srgb, var(--ren) 35%, var(--line)); background: color-mix(in srgb, var(--ren) 7%, var(--card)); }
+.gg-rv-msg.is-err { border-color: color-mix(in srgb, var(--del) 40%, var(--line)); color: var(--del); }
+.gg-rv-msg-who { font-size: 10.5px; font-weight: 600; color: var(--t3); margin-bottom: 3px; }
+.gg-rv-msg.is-user .gg-rv-msg-who { color: var(--ren); }
+.gg-rv-msg-body { color: var(--t1); word-break: break-word; }
+.gg-rv-chat-status { display: flex; align-items: center; gap: 6px; font-size: 11.5px; min-height: 0; }
+.gg-rv-chat-status:empty { display: none; }
+.gg-rv-chat-form { display: flex; align-items: center; gap: 6px; }
+.gg-rv-chat-in { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--t1); font-size: 12px; }
+.gg-rv-chat-in:focus { outline: none; border-color: var(--ren); box-shadow: var(--focus); }
 .gg-ci-files-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--t1); }
 .gg-ci-vs { font-size: 11px; }
 .gg-ci-filter { height: 26px; width: 168px; max-width: 100%; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); color: var(--t1); font-size: 11.5px; }

@@ -38,6 +38,8 @@ const storageData = readJsonFile(STORAGE_FILE, { 'ui.lang': 'zh-CN', recentRepos
 const settingsData = readJsonFile(SETTINGS_FILE, {
   aiAgent: 'agy',
   aiModel: '',
+  aiReviewEngine: 'auto',
+  ocrEffort: 'medium',
   scanFolders: '',
   keepGraphOpen: false
 })

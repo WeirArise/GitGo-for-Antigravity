@@ -7,6 +7,20 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collect as collectProc, commandLine, currentHost, fsx, hostKey, hpath, inRepo, isLocator, locator, onHost, parseLocator, remote, findRepos, setDestinationResolver, sshDestination, sshConfigAlias, sshConfigAliases, sshResolve, toLocator } from './hosts.mjs'
 import { nativeBinaryPath, nativeRepoBlame, nativeRepoLog, nativeRepoSnapshot, nativeReposSummary } from './native-bridge.mjs'
+import {
+  OCR_EFFORTS,
+  REVIEW_ENGINES,
+  buildOcrDelegatePrompt,
+  collectOcrRulesContext,
+  detectOcrStatus,
+  readOcrConfigSafe,
+  runOcrNativeReview,
+  saveOcrConfigSafe,
+  testOcrConnection
+} from './ocr-bridge.mjs'
+import { createReviewJobManager } from './review-jobs.mjs'
+
+const reviewJobs = createReviewJobManager()
 
 // Orca starts workers with a minimal environment. git (global config, credential helpers) and
 // the Orca CLI need the usual user folders, so fill in whatever is missing.
@@ -1097,25 +1111,52 @@ const stashRef = (r) => {
 // ---------- helpers for external CLIs ----------
 
 /** Run any program; resolves { code, stdout, stderr }. `shell` is needed for .cmd shims on Windows. */
-function runProc(bin, args, { cwd, input, timeout = 60_000, shell = false, env } = {}) {
+function runProc(bin, args, { cwd, input, timeout = 60_000, shell = false, env, signal } = {}) {
   // Tools (gh, glab, the AI agents) run on this machine: a repository on a remote host has no folder
   // here, so they start in the temp folder and get what they need from git through their input.
   if (cwd && currentHost()) cwd = os.tmpdir()
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve({ code: -3, stdout: '', stderr: 'Canceled by user', aborted: true })
     // a stand-in written in Node (tests, on any OS) runs with Node
     const child = /\.mjs$/.test(bin) ? spawn(process.execPath, [bin, ...args], { cwd, windowsHide: true, env: env ? { ...BASE_ENV, ...env } : BASE_ENV }) : spawn(bin, args, { cwd, shell, windowsHide: true, env: env ? { ...BASE_ENV, ...env } : BASE_ENV })
     const out = []
     const err = []
+    let done = false
+    let killTimer = null
+    const terminate = () => {
+      try {
+        child.kill('SIGTERM')
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {}
+      }, 2000)
+      killTimer.unref?.()
+    }
+    const finish = (res) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      resolve(res)
+    }
+    const onAbort = () => {
+      terminate()
+      finish({ code: -3, stdout: Buffer.concat(out).toString('utf8'), stderr: 'Canceled by user', aborted: true })
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
     const timer = setTimeout(() => {
       err.push(Buffer.from(`\n${bin} timed out after ${Math.round(timeout / 1000)} s`))
-      child.kill()
+      terminate()
     }, timeout)
+    timer.unref?.()
     child.stdout.on('data', (d) => out.push(d))
     child.stderr.on('data', (d) => err.push(d))
-    child.on('error', (e) => resolve({ code: -1, stdout: '', stderr: e.message }))
+    child.on('error', (e) => finish({ code: -1, stdout: '', stderr: e.message }))
     child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
+      finish({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') })
     })
     child.stdin.on('error', () => {})
     child.stdin.end(input ?? '')
@@ -1286,22 +1327,52 @@ async function aiModelSetting() {
   }
 }
 
-async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000, model } = {}) {
+async function aiReviewEngineSetting() {
+  try {
+    const v = String((await ORCA.host.call('settings.get', {})).settings.aiReviewEngine || '').trim()
+    return REVIEW_ENGINES.has(v) ? v : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+async function ocrEffortSetting() {
+  try {
+    const v = String((await ORCA.host.call('settings.get', {})).settings.ocrEffort || '').trim()
+    return OCR_EFFORTS.has(v) ? v : 'medium'
+  } catch {
+    return 'medium'
+  }
+}
+
+function throwCanceled() {
+  const err = new GitError('Canceled by user')
+  err.code = 'review_canceled'
+  throw err
+}
+
+async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000, model, effort, conversationId, signal } = {}) {
+  if (signal?.aborted) throwCanceled()
   const a = AI[agent] || AI.agy
   const fake = process.env.GITX_AI_SCRIPT
   if (fake) {
-    const r = await runProc(process.execPath, [fake], { cwd, input: prompt, timeout, shell: false })
+    const r = await runProc(process.execPath, [fake], { cwd, input: prompt, timeout, shell: false, signal })
+    if (r.aborted || signal?.aborted) throwCanceled()
     if (r.code !== 0) throw new GitError(r.stderr.trim() || `${a.name} failed`)
-    return { text: r.stdout.trim(), agent: a.name }
+    return { text: r.stdout.trim(), agent: a.name, conversationId: conversationId || '' }
   }
   if (a.isAgy) {
     const chosenModel = typeof model === 'string' ? model.trim() : await aiModelSetting()
+    const cleanEffort = typeof effort === 'string' && /^(none|low|medium|high|xhigh|max)$/.test(effort.trim()) ? effort.trim() : ''
+    const cleanConvId = typeof conversationId === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(conversationId.trim()) ? conversationId.trim() : ''
     const args = [
       '--output-format',
       'json',
       '--disable-slash-commands',
       '--print-timeout',
       `${Math.max(30, Math.round(timeout / 1000))}s`,
+      ...(cleanEffort ? ['--effort', cleanEffort] : []),
+      ...(cleanConvId ? ['--resume', cleanConvId] : []),
       ...(chosenModel ? ['--model', chosenModel] : []),
       `-p=${prompt}`
     ]
@@ -1311,8 +1382,10 @@ async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000
       cwd: os.tmpdir(),
       timeout: timeout + 10_000,
       shell: false,
-      env: { GIT_CONTROL_INTERNAL_AI: '1' }
+      env: { GIT_CONTROL_INTERNAL_AI: '1' },
+      signal
     })
+    if (r.aborted || signal?.aborted) throwCanceled()
     if (r.code === -1) throw new GitError('未找到 Antigravity CLI（agy），请确认已安装并在 PATH 中，或在「设置」中切换其他 AI 引擎。')
     let parsed = null
     try {
@@ -1333,14 +1406,19 @@ async function runAiPrompt(agent, prompt, { cwd = os.tmpdir(), timeout = 110_000
     }
     const text = String(parsed?.response ?? r.stdout).trim()
     if (!text) throw new GitError('Antigravity 未返回内容，请重试')
-    return { text, agent: chosenModel ? `Antigravity (${chosenModel})` : 'Antigravity' }
+    return {
+      text,
+      agent: chosenModel ? `Antigravity (${chosenModel})` : 'Antigravity',
+      conversationId: String(parsed?.conversation_id || cleanConvId || '')
+    }
   }
-  const r = await runProc(a.bin, a.args, { cwd, input: prompt, timeout, shell: a.shell })
+  const r = await runProc(a.bin, a.args, { cwd, input: prompt, timeout, shell: a.shell, signal })
+  if (r.aborted || signal?.aborted) throwCanceled()
   if (r.code !== 0) {
     const why = r.code === -1 ? `${a.name} CLI (${a.bin}) 未找到，请在「设置」中切换 AI 引擎` : r.stderr.trim().split('\n').slice(-3).join('\n')
     throw new GitError(why || `${a.name} 调用失败`)
   }
-  return { text: r.stdout.trim(), agent: a.name }
+  return { text: r.stdout.trim(), agent: a.name, conversationId: '' }
 }
 
 async function aiCommitMessage(repo, agent, { instructions = '', scope: want = 'auto' } = {}) {
@@ -4152,10 +4230,250 @@ async function aiReview(input, agent) {
   return { review, verdict, title: mat.title }
 }
 
+// ---------- AI: review a single file (commit or working tree), via OCR Native or built-in CLI ----------
+async function aiReviewFile(repo, { file, commit, staged, diffText, engine, effort, instructions, signal } = {}, agent) {
+  if (signal?.aborted) throwCanceled()
+  const relFile = req(file, 'file')
+  const zh = await uiLangIsZh()
+  const chosenEffort = OCR_EFFORTS.has(effort) ? effort : await ocrEffortSetting()
+
+  if (engine === 'ocr-native') {
+    const subject = commit ? (await git(repo, ['log', '-1', '--format=%s', commit]).catch(() => '')).trim() : ''
+    const res = await runOcrNativeReview(
+      {
+        repo,
+        mode: 'file',
+        file: relFile,
+        commit: commit || '',
+        background: subject,
+        effort: chosenEffort,
+        instructions,
+        zh,
+        timeout: 480_000
+      },
+      { env: BASE_ENV, signal }
+    )
+    if (res.aborted || signal?.aborted) throwCanceled()
+    if (!res.ok) {
+      const err = new GitError(res.error || 'open-code-review failed')
+      if (res.needsConfig) err.code = 'ocr_needs_config'
+      if (res.needsInstall) err.code = 'ocr_needs_install'
+      throw err
+    }
+    return {
+      review: res.review,
+      verdict: res.verdict,
+      findings: res.findings || [],
+      summary: res.summary || '',
+      files: res.files || 1,
+      left: res.excluded || [],
+      agent: res.agent || 'open-code-review',
+      engine: 'ocr-native',
+      sessionId: res.sessionId || ''
+    }
+  }
+
+  let diff = String(diffText || '')
+  if (!diff.trim()) {
+    diff = commit
+      ? await git(repo, ['show', '--no-color', '--patch', '-U3', '--format=', commit, '--', relFile]).catch(() => '')
+      : await git(repo, ['diff', ...(staged ? ['--cached'] : []), '--no-color', '-U3', '--', relFile]).catch(() => '')
+  }
+  if (!diff.trim()) throw new GitError('This file has no diff to review')
+  const kept = diff.length > 90_000 ? diff.slice(0, 90_000) + '\n… (diff truncated)' : diff
+  const ocrCtx =
+    engine === 'ocr-agy'
+      ? await collectOcrRulesContext({ repo, mode: 'file', file: relFile, commit: commit || '', zh }, { env: BASE_ENV, signal }).catch(() => null)
+      : null
+  if (signal?.aborted) throwCanceled()
+  const prompt = [
+    ocrCtx?.ok
+      ? `You are a careful senior engineer applying Alibaba Open Code Review (OCR ${ocrCtx.version}) rules to \`${relFile}\`${commit ? ` in commit ${commit.slice(0, 7)}` : ''}.`
+      : `You are a careful senior engineer. Review the diff for \`${relFile}\`${commit ? ` in commit ${commit.slice(0, 7)}` : ''}.`,
+    'Write the review as Markdown with exactly these parts:',
+    '1. A first line "Verdict: READY", "Verdict: FIX FIRST" or "Verdict: OK WITH NOTES".',
+    '2. "## Summary": two or three sentences on what the change does and whether it is sound.',
+    '3. "## Must fix": real problems only (bugs, security, data loss, broken edge cases), each as',
+    '   "- `path:line` problem, then the fix". Write "None found." when there are none.',
+    '4. "## Should fix": smaller problems worth fixing, same format. Omit when there are none.',
+    '5. "## Suggestions": at most five optional improvements. Omit when there are none.',
+    zh ? 'Write the body content in Simplified Chinese (keep the first line Verdict keyword in English).' : '',
+    'Use exact file paths and new-file line numbers. Be specific and brief. Do not praise. Output only the review.',
+    String(instructions || '').trim() ? `Extra instructions: ${String(instructions).trim()}` : '',
+    ocrCtx?.rulesMd ? `\n## OCR Review Rules\n${ocrCtx.rulesMd}` : '',
+    `\nDiff:\n${kept}`
+  ]
+    .filter(Boolean)
+    .join('\n')
+  const { text: rawReview, agent: agentName, conversationId } = await runAiPrompt(agent, prompt, {
+    cwd: os.tmpdir(),
+    timeout: 420_000,
+    effort: chosenEffort,
+    signal
+  })
+  const text = rawReview.trim().replace(/^```(?:markdown)?\n?|```$/g, '').trim()
+  const v = text.match(/^\s*\**verdict:?\**\s*(ready|fix first|ok with notes)/im)?.[1]?.toLowerCase()
+  const verdict = v === 'ready' ? 'ready' : v === 'fix first' ? 'fix' : 'notes'
+  const review = text.replace(/^\s*\**verdict:?\**.*\n+/i, '').trim()
+  return {
+    review,
+    verdict,
+    files: 1,
+    left: [],
+    agent: ocrCtx?.ok ? `OCR Rules + ${agentName}` : agentName,
+    engine: ocrCtx?.ok ? 'ocr-agy' : 'builtin',
+    conversationId: conversationId || ''
+  }
+}
+
+// ---------- AI: review a specific commit (all changed files), via OCR Native or built-in CLI ----------
+async function aiReviewCommit(repo, { hash, engine, effort, instructions, signal } = {}, agent) {
+  if (signal?.aborted) throwCanceled()
+  const commitHash = req(hash, 'hash')
+  const zh = await uiLangIsZh()
+  const chosenEffort = OCR_EFFORTS.has(effort) ? effort : await ocrEffortSetting()
+
+  if (engine === 'ocr-native') {
+    const subject = (await git(repo, ['log', '-1', '--format=%s%n%b', commitHash]).catch(() => '')).trim()
+    const res = await runOcrNativeReview(
+      {
+        repo,
+        mode: 'commit',
+        commit: commitHash,
+        background: subject,
+        effort: chosenEffort,
+        instructions,
+        zh,
+        timeout: 480_000
+      },
+      { env: BASE_ENV, signal }
+    )
+    if (res.aborted || signal?.aborted) throwCanceled()
+    if (!res.ok) {
+      const err = new GitError(res.error || 'open-code-review failed')
+      if (res.needsConfig) err.code = 'ocr_needs_config'
+      if (res.needsInstall) err.code = 'ocr_needs_install'
+      throw err
+    }
+    return {
+      review: res.review,
+      verdict: res.verdict,
+      findings: res.findings || [],
+      summary: res.summary || '',
+      files: res.files || 0,
+      left: res.excluded || [],
+      agent: res.agent || 'open-code-review',
+      engine: 'ocr-native',
+      sessionId: res.sessionId || ''
+    }
+  }
+
+  const ocrCtx =
+    engine === 'ocr-agy'
+      ? await collectOcrRulesContext({ repo, mode: 'commit', commit: commitHash, zh }, { env: BASE_ENV, signal }).catch(() => null)
+      : null
+  if (signal?.aborted) throwCanceled()
+  const showArgs = ['show', '--no-color', '--patch', '-U3', '--format=', commitHash]
+  if (ocrCtx?.ok && ocrCtx.reviewablePaths?.length) {
+    showArgs.push('--', ...ocrCtx.reviewablePaths.slice(0, 60))
+  }
+  const diff = await git(repo, showArgs)
+  if (!diff.trim()) throw new GitError('This commit has no file changes to review')
+  const header = (await git(repo, ['log', '-1', '--format=%h %s%n%b', commitHash]).catch(() => commitHash)).trim()
+
+  const MAX = 90_000
+  const files = diff.split(/^(?=diff --git )/m).filter((f) => f.trim())
+  let kept = ''
+  const left = []
+  for (const f of files) {
+    if (kept.length + f.length <= MAX) kept += f
+    else left.push((f.match(/^diff --git a\/(.+?) b\//) || [])[1] || '?')
+  }
+  const prompt = [
+    ocrCtx?.ok
+      ? `You are a careful senior engineer applying Alibaba Open Code Review (OCR ${ocrCtx.version}) rules to ALL selected files in commit ${commitHash.slice(0, 7)}.`
+      : `You are a careful senior engineer. Review ALL changed files in commit ${commitHash.slice(0, 7)}.`,
+    'Write the review as Markdown with exactly these parts:',
+    '1. A first line "Verdict: READY", "Verdict: FIX FIRST" or "Verdict: OK WITH NOTES".',
+    '2. "## Summary": two or three sentences on what the commit does and whether it is sound.',
+    '3. "## Must fix": real problems only (bugs, security, data loss, broken edge cases), each as',
+    '   "- `path:line` problem, then the fix". Write "None found." when there are none.',
+    '4. "## Should fix": smaller problems worth fixing, same format. Omit when there are none.',
+    '5. "## Suggestions": at most five optional improvements. Omit when there are none.',
+    zh ? 'Write the body content in Simplified Chinese (keep the first line Verdict keyword in English).' : '',
+    'Use the file paths exactly as in the diff and the line numbers of the new file. Be specific and brief. Do not praise. Output only the review.',
+    String(instructions || '').trim() ? `Extra instructions: ${String(instructions).trim()}` : '',
+    `\nCommit:\n${header.slice(0, 2000)}`,
+    ocrCtx?.rulesMd ? `\n## OCR Review Rules\n${ocrCtx.rulesMd}` : '',
+    left.length ? `\n(${left.length} more changed files were too big to include: ${left.slice(0, 20).join(', ')})` : '',
+    `\nDiff:\n${kept}`
+  ]
+    .filter(Boolean)
+    .join('\n')
+  const { text: rawReview, agent: agentName, conversationId } = await runAiPrompt(agent, prompt, {
+    cwd: os.tmpdir(),
+    timeout: 420_000,
+    effort: chosenEffort,
+    signal
+  })
+  const text = rawReview.trim().replace(/^```(?:markdown)?\n?|```$/g, '').trim()
+  const v = text.match(/^\s*\**verdict:?\**\s*(ready|fix first|ok with notes)/im)?.[1]?.toLowerCase()
+  const verdict = v === 'ready' ? 'ready' : v === 'fix first' ? 'fix' : 'notes'
+  const review = text.replace(/^\s*\**verdict:?\**.*\n+/i, '').trim()
+  return {
+    review,
+    verdict,
+    files: files.length,
+    left,
+    excluded: ocrCtx?.excludedPaths || [],
+    agent: ocrCtx?.ok ? `OCR Rules + ${agentName}` : agentName,
+    engine: ocrCtx?.ok ? 'ocr-agy' : 'builtin',
+    conversationId: conversationId || ''
+  }
+}
+
 // ---------- AI: review on this machine, before a merge request exists ----------
 // A branch against the branch it would merge into (what the merge request will show), or the staged
 // changes before a commit. Nothing leaves the machine but the prompt to the AI CLI.
-async function aiReviewLocal(repo, { source, target, staged, instructions } = {}, agent) {
+async function aiReviewLocal(repo, { source, target, staged, commit, engine, effort, instructions, signal } = {}, agent) {
+  if (signal?.aborted) throwCanceled()
+  if (commit) return aiReviewCommit(repo, { hash: commit, engine, effort, instructions, signal }, agent)
+  if (engine === 'ocr-native') {
+    const zh = await uiLangIsZh()
+    const chosenEffort = OCR_EFFORTS.has(effort) ? effort : await ocrEffortSetting()
+    const mode = staged ? 'workspace' : 'range'
+    let from = ''
+    let to = ''
+    if (mode === 'range') {
+      const tgt = req(target, 'target branch').replace(/^refs\/heads\//, '')
+      const src = source ? req(source, 'branch') : (await headInfo(repo)).branch
+      if (!src) throw new GitError('HEAD is detached; pick the branch to review')
+      from = tgt
+      to = src
+    }
+    const res = await runOcrNativeReview(
+      { repo, mode, from, to, effort: chosenEffort, instructions, zh, timeout: 480_000 },
+      { env: BASE_ENV, signal }
+    )
+    if (res.aborted || signal?.aborted) throwCanceled()
+    if (!res.ok) {
+      const err = new GitError(res.error || 'open-code-review failed')
+      if (res.needsConfig) err.code = 'ocr_needs_config'
+      if (res.needsInstall) err.code = 'ocr_needs_install'
+      throw err
+    }
+    return {
+      review: res.review,
+      verdict: res.verdict,
+      findings: res.findings || [],
+      summary: res.summary || '',
+      files: res.files || 0,
+      left: res.excluded || [],
+      agent: res.agent || 'open-code-review',
+      engine: 'ocr-native',
+      sessionId: res.sessionId || ''
+    }
+  }
   const a = AI[agent] || AI.claude
   let diff
   let what
@@ -4187,9 +4505,24 @@ async function aiReviewLocal(repo, { source, target, staged, instructions } = {}
     if (!diff.trim()) throw new GitError(`${src} has no changes compared with ${tgt}`)
     what = `branch ${src} before it is merged into ${tgt}`
   }
+  const zh = await uiLangIsZh()
+  const ocrCtx =
+    engine === 'ocr-agy'
+      ? await collectOcrRulesContext(
+          staged ? { repo, mode: 'workspace', zh } : { repo, mode: 'range', from: target, to: source || 'HEAD', zh },
+          { env: BASE_ENV, signal }
+        ).catch(() => null)
+      : null
+  if (signal?.aborted) throwCanceled()
   // a very big diff: say which files were left out instead of cutting silently
   const MAX = 90_000
-  const files = diff.split(/^(?=diff --git )/m)
+  const allowSet = ocrCtx?.ok && ocrCtx.reviewablePaths?.length ? new Set(ocrCtx.reviewablePaths) : null
+  const files = diff.split(/^(?=diff --git )/m).filter((f) => {
+    if (!f.trim()) return false
+    if (!allowSet) return true
+    const fp = (f.match(/^diff --git a\/(.+?) b\//) || [])[1]
+    return !fp || allowSet.has(fp)
+  })
   let kept = ''
   const left = []
   for (const f of files) {
@@ -4197,7 +4530,9 @@ async function aiReviewLocal(repo, { source, target, staged, instructions } = {}
     else left.push((f.match(/^diff --git a\/(.+?) b\//) || [])[1] || '?')
   }
   const prompt = [
-    `You are a careful senior engineer. Review the ${what}, so the author can fix problems before asking teammates to review.`,
+    ocrCtx?.ok
+      ? `You are a careful senior engineer applying Alibaba Open Code Review (OCR ${ocrCtx.version}) rules. Review the ${what}, so the author can fix problems before asking teammates to review.`
+      : `You are a careful senior engineer. Review the ${what}, so the author can fix problems before asking teammates to review.`,
     'Write the review as Markdown with exactly these parts:',
     '1. A first line "Verdict: READY", "Verdict: FIX FIRST" or "Verdict: OK WITH NOTES".',
     '2. "## Summary": two or three sentences on what the change does and whether it is sound.',
@@ -4205,18 +4540,36 @@ async function aiReviewLocal(repo, { source, target, staged, instructions } = {}
     '   "- `path:line` problem, then the fix". Write "None found." when there are none.',
     '4. "## Should fix": smaller problems worth fixing now, same format. Omit when there are none.',
     '5. "## Suggestions": at most five optional improvements. Omit when there are none.',
+    zh ? 'Write the body content in Simplified Chinese (keep the first line Verdict keyword in English).' : '',
     'Use the file paths exactly as in the diff and the line numbers of the new file. Be specific and brief. Do not praise. Output only the review.',
     String(instructions || '').trim() ? `Extra instructions: ${String(instructions).trim()}` : '',
+    ocrCtx?.rulesMd ? `\n## OCR Review Rules\n${ocrCtx.rulesMd}` : '',
     left.length ? `\n(${left.length} more changed files were too big to include: ${left.slice(0, 20).join(', ')})` : '',
     `\nDiff:\n${kept}`
-  ].join('\n')
+  ]
+    .filter(Boolean)
+    .join('\n')
   // tests only: GITX_AI_SCRIPT runs a fake agent (node <script>) instead of the real CLI
-  const { text: rawReview, agent: agentName } = await runAiPrompt(agent, prompt, { cwd: os.tmpdir(), timeout: 170_000 })
+  const chosenEffort = OCR_EFFORTS.has(effort) ? effort : 'low'
+  const { text: rawReview, agent: agentName, conversationId } = await runAiPrompt(agent, prompt, {
+    cwd: os.tmpdir(),
+    timeout: 420_000,
+    effort: chosenEffort,
+    signal
+  })
   const text = rawReview.trim().replace(/^```(?:markdown)?\n?|```$/g, '').trim()
   const v = text.match(/^\s*\**verdict:?\**\s*(ready|fix first|ok with notes)/im)?.[1]?.toLowerCase()
   const verdict = v === 'ready' ? 'ready' : v === 'fix first' ? 'fix' : 'notes'
   const review = text.replace(/^\s*\**verdict:?\**.*\n+/i, '').trim()
-  return { review, verdict, files: files.filter((f) => f.trim()).length, left, agent: agentName }
+  return {
+    review,
+    verdict,
+    files: files.filter((f) => f.trim()).length,
+    left,
+    agent: ocrCtx?.ok ? `OCR Rules + ${agentName}` : agentName,
+    engine: ocrCtx?.ok ? 'ocr-agy' : 'builtin',
+    conversationId: conversationId || ''
+  }
 }
 
 // ---------- AI: merge request title and description ----------
@@ -5345,6 +5698,12 @@ Click to open Git Control`
     if (typeof input?.model === 'string') {
       await orca.host.call('settings.set', { key: 'aiModel', value: input.model.trim() }).catch(() => {})
     }
+    if (typeof input?.reviewEngine === 'string' && REVIEW_ENGINES.has(input.reviewEngine.trim())) {
+      await orca.host.call('settings.set', { key: 'aiReviewEngine', value: input.reviewEngine.trim() }).catch(() => {})
+    }
+    if (typeof input?.ocrEffort === 'string' && OCR_EFFORTS.has(input.ocrEffort.trim())) {
+      await orca.host.call('settings.set', { key: 'ocrEffort', value: input.ocrEffort.trim() }).catch(() => {})
+    }
     const available = getAiAvailabilityFast()
     // Non-blocking: return warm cached models in <1ms; trigger background refresh if not warmed yet
     let agyModels = []
@@ -5355,10 +5714,23 @@ Click to open Git Control`
         listAgyModels().catch(() => {})
       }
     }
-    const [curAgent, curModel] = await Promise.all([agentSetting(), aiModelSetting()])
+    const [curAgent, curModel, curReviewEngine, curOcrEffort, ocrStatus] = await Promise.all([
+      agentSetting(),
+      aiModelSetting(),
+      aiReviewEngineSetting(),
+      ocrEffortSetting(),
+      detectOcrStatus({ fresh: Boolean(input?.freshOcr), env: BASE_ENV }).catch(() => ({ available: false, version: '', configured: false }))
+    ])
     return {
       agent: curAgent,
       model: curModel,
+      reviewEngine: curReviewEngine,
+      ocrEffort: curOcrEffort,
+      ocr: {
+        available: Boolean(ocrStatus.available),
+        version: ocrStatus.version || '',
+        configured: Boolean(ocrStatus.configured)
+      },
       agents: Object.entries(AI).map(([id, v]) => ({ id, name: v.name, available: available[id] })),
       agyModels
     }
@@ -5441,6 +5813,109 @@ Click to open Git Control`
   orca.panels.handle('reviews.moreMerged', ({ repo, page, currentRepoOnly } = {}) => reviewsList(orca, repo, { page, mergedOnly: true, currentRepoOnly: !!currentRepoOnly }))
   orca.panels.handle('ai.review', async (input = {}) => aiReview(input, AI[input.agent] ? input.agent : await agentSetting()))
   orca.panels.handle('ai.reviewLocal', async (input = {}) => aiReviewLocal(req(input.repo, 'repo'), input, AI[input.agent] ? input.agent : await agentSetting()))
+  orca.panels.handle('ai.reviewCommit', async (input = {}) => aiReviewCommit(req(input.repo, 'repo'), input, AI[input.agent] ? input.agent : await agentSetting()))
+  orca.panels.handle('ai.reviewFile', async (input = {}) => aiReviewFile(req(input.repo, 'repo'), input, AI[input.agent] ? input.agent : await agentSetting()))
+  orca.panels.handle('ai.ocrDelegate', async (input = {}) => {
+    const zh = await uiLangIsZh()
+    return buildOcrDelegatePrompt({ ...input, repo: req(input.repo, 'repo'), zh }, { env: BASE_ENV })
+  })
+  orca.panels.handle('ai.ocrConfig', async (input = {}) => {
+    if (input?.action === 'save') {
+      try {
+        return saveOcrConfigSafe(input, { env: BASE_ENV })
+      } catch (e) {
+        throw new GitError(e?.message || 'Failed to save OCR config')
+      }
+    }
+    if (input?.action === 'test') {
+      return testOcrConnection({ env: BASE_ENV })
+    }
+    return readOcrConfigSafe({ env: BASE_ENV })
+  })
+  orca.panels.handle('ai.reviewJob.start', async (input = {}) => {
+    const repo = req(input.repo, 'repo')
+    const chosenAgent = AI[input.agent] ? input.agent : await agentSetting()
+    const kind = input.file ? 'file' : input.commit || input.hash ? 'commit' : input.staged ? 'staged' : 'range'
+    const commit = input.commit || input.hash || ''
+    const label =
+      input.label ||
+      (kind === 'file'
+        ? `${path.basename(String(input.file))}${commit ? ` @ ${commit.slice(0, 7)}` : ''}`
+        : kind === 'commit'
+          ? commit.slice(0, 7)
+          : kind === 'staged'
+            ? 'working-tree'
+            : `${input.source || 'HEAD'} → ${input.target || ''}`)
+    const mode = input.mode === 'deep' ? 'deep' : 'smart'
+    const effort = OCR_EFFORTS.has(input.effort) ? input.effort : mode === 'deep' ? 'high' : 'low'
+    const engine = input.engine || 'ocr-agy'
+    return reviewJobs.start(
+      {
+        repo,
+        kind,
+        label,
+        commit,
+        file: input.file || '',
+        subject: input.subject || '',
+        filesCount: Number(input.filesCount || 0) || 0,
+        source: input.source || '',
+        target: input.target || '',
+        staged: Boolean(input.staged),
+        engine,
+        mode,
+        agent: chosenAgent,
+        agentLabel: engine === 'ocr-native' ? 'open-code-review' : engine === 'ocr-agy' ? `OCR Rules + ${AI[chosenAgent]?.name || 'AI'}` : AI[chosenAgent]?.name || 'AI',
+        effort,
+        instructions: input.instructions || ''
+      },
+      (signal) => {
+        if (kind === 'file') {
+          return aiReviewFile(repo, { ...input, commit, effort, signal }, chosenAgent)
+        }
+        if (kind === 'commit') {
+          return aiReviewCommit(repo, { ...input, hash: commit, effort, signal }, chosenAgent)
+        }
+        return aiReviewLocal(repo, { ...input, effort, signal }, chosenAgent)
+      },
+      { force: Boolean(input.force) }
+    )
+  })
+  orca.panels.handle('ai.reviewJob.ask', async ({ id, question } = {}) => {
+    const zh = await uiLangIsZh()
+    const chosenAgent = await agentSetting()
+    return reviewJobs.askFollowUp(req(id, 'id'), req(question, 'question'), async (job, q) => {
+      // Reuse Antigravity's native isolated conversation via `--resume` when available;
+      // otherwise seed a fresh isolated Antigravity conversation with the review report context.
+      if (job.conversationId && chosenAgent === 'agy') {
+        const prompt = zh ? `${q}\n\n请用简洁具体的简体中文回答，必要时标注 \`path:line\` 和最小修复代码示例。` : `${q}\n\nBe concise and concrete, citing \`path:line\` and minimal fix snippets where helpful.`
+        return runAiPrompt('agy', prompt, { cwd: os.tmpdir(), timeout: 140_000, effort: 'low', conversationId: job.conversationId })
+      }
+      const reportMd = String(job.result?.review || '').slice(0, 16_000)
+      const prevTurns = (job.messages || [])
+        .slice(0, -1)
+        .slice(-6)
+        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').slice(0, 1500)}`)
+        .join('\n\n')
+      const prompt = [
+        zh
+          ? `你是代码审阅助手，正在针对仓库 \`${job.repo}\` 中的「${job.label}」回答用户的侧边追问（独立会话，不修改文件）。`
+          : `You are a code review assistant answering a side follow-up question about "${job.label}" in repository \`${job.repo}\` (read-only).`,
+        reportMd ? `\n## Code Review Report\n${reportMd}` : '',
+        prevTurns ? `\n## Prior Follow-up\n${prevTurns}` : '',
+        `\n## User Question\n${q}`,
+        zh
+          ? '\n请用简洁具体的简体中文作答，优先定位根因并给出最小修复代码片段（不要复述整个报告）。'
+          : '\nAnswer concisely and concretely with root cause and minimal fix snippets where relevant.'
+      ]
+        .filter(Boolean)
+        .join('\n')
+      return runAiPrompt(chosenAgent, prompt, { cwd: os.tmpdir(), timeout: 140_000, effort: 'low' })
+    })
+  })
+  orca.panels.handle('ai.reviewJob.list', () => reviewJobs.list({ includeResult: false }))
+  orca.panels.handle('ai.reviewJob.get', ({ id, markSeen = false } = {}) => reviewJobs.get(req(id, 'id'), { markSeen: Boolean(markSeen) }))
+  orca.panels.handle('ai.reviewJob.cancel', ({ id } = {}) => reviewJobs.cancel(req(id, 'id')))
+  orca.panels.handle('ai.reviewJob.dismiss', ({ id, all = false } = {}) => reviewJobs.dismiss(id, { all: Boolean(all) }))
   orca.panels.handle('reviews.act', (input = {}) => reviewAct(input))
   orca.panels.handle('reviews.detail', (input = {}) => reviewDetail(input))
   orca.panels.handle('reviews.queue', ({ items = [], approve = true } = {}) => queueMerges(items, { approve }))

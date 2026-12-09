@@ -2972,9 +2972,201 @@ async function resolveWithAi() {
   })
 }
 
-async function agyReviewWorkingTree() {
+let _aiReviewPrefsCache = null
+let _aiReviewPrefsPromise = null
+let _reviewJobsBooted = false
+let _reviewJobsPollTimer = 0
+let _reviewJobsInFlight = null
+let _openReviewModalJobId = null
+const _reviewJobListeners = new Set()
+const _reviewJobLastStatus = new Map()
+state.reviewJobs = []
+
+function makeClientReviewTargetKey({ repo = state.repo, kind = '', commit = '', file = '', source = '', target = '', staged = false } = {}) {
+  const r = String(repo || '').trim()
+  if (kind === 'file' || file) return `${r}::file::${String(commit || '')}::${String(file || '')}`
+  if (kind === 'commit' || commit) return `${r}::commit::${String(commit || '')}`
+  if (kind === 'staged' || staged) return `${r}::staged`
+  return `${r}::range::${String(source || '')}->${String(target || '')}`
+}
+
+function findExistingReviewJob(opts = {}, wantEngine = '') {
+  const key = makeClientReviewTargetKey(opts)
+  const list = state.reviewJobs || []
+  const running = list.find((j) => j.targetKey === key && j.status === 'running')
+  if (running && (!wantEngine || running.engine === wantEngine)) return running
+  const done = list.find((j) => j.targetKey === key && j.status === 'done' && (!wantEngine || j.engine === wantEngine))
+  return done || null
+}
+
+async function syncReviewJobs({ silent = false } = {}) {
+  if (_reviewJobsInFlight) return _reviewJobsInFlight
+  _reviewJobsInFlight = request('ai.reviewJob.list', {}, 8000)
+    .then((list) => {
+      if (!Array.isArray(list)) return state.reviewJobs
+      const prevMap = new Map(_reviewJobLastStatus)
+      state.reviewJobs = list
+      _reviewJobLastStatus.clear()
+      for (const j of list) {
+        _reviewJobLastStatus.set(j.id, j.status)
+        if (!silent && prevMap.get(j.id) === 'running' && j.status !== 'running' && _openReviewModalJobId !== j.id) {
+          if (j.status === 'done') {
+            toast(t('AI review completed: {label}', { label: j.label }), 'ok', 7500, {
+              label: t('View report'),
+              run: () => reopenReviewJob(j.id)
+            })
+          } else if (j.status === 'error') {
+            toast(t('AI review failed: {label}', { label: j.label }), 'error', 6500, {
+              label: t('View details'),
+              run: () => reopenReviewJob(j.id)
+            })
+          }
+        }
+      }
+      clearTimeout(_reviewJobsPollTimer)
+      _reviewJobsPollTimer = 0
+      if (list.some((j) => j.status === 'running')) {
+        _reviewJobsPollTimer = setTimeout(() => syncReviewJobs({ silent: false }), 1500)
+      }
+      renderBanner()
+      for (const fn of [..._reviewJobListeners]) {
+        try {
+          fn(list)
+        } catch {}
+      }
+      return list
+    })
+    .catch(() => state.reviewJobs)
+    .finally(() => {
+      _reviewJobsInFlight = null
+    })
+  return _reviewJobsInFlight
+}
+
+async function reopenReviewJob(jobId) {
+  try {
+    const full = await request('ai.reviewJob.get', { id: jobId, markSeen: true }, 10000)
+    if (!full) {
+      await syncReviewJobs({ silent: true })
+      return toast(t('Review task is no longer available'))
+    }
+    const idx = state.reviewJobs.findIndex((x) => x.id === full.id)
+    if (idx >= 0) state.reviewJobs[idx] = { ...state.reviewJobs[idx], seen: full.seen, status: full.status, verdict: full.verdict }
+    renderBanner()
+    localReviewModal({ existingJob: full })
+  } catch (e) {
+    toast(e.message, 'error')
+  }
+}
+
+function openReviewJobsMenu(anchor) {
+  const jobs = state.reviewJobs || []
+  if (!jobs.length) return
+  if (jobs.length === 1) return reopenReviewJob(jobs[0].id)
+  const running = jobs.filter((j) => j.status === 'running')
+  const finished = jobs.filter((j) => j.status !== 'running')
+  const statusTag = (j) => {
+    if (j.status === 'running') return `${Math.max(1, Math.round((j.elapsedMs || 0) / 1000))}s…`
+    if (j.status === 'done') return j.verdict === 'fix' ? t('Fix first') : j.verdict === 'ready' ? t('Ready') : t('Done')
+    if (j.status === 'canceled') return t('Stopped')
+    return t('Failed')
+  }
+  const items = [
+    { header: t('Background AI reviews ({n})', { n: jobs.length }) },
+    ...jobs.slice(0, 12).map((j) => ({
+      label: j.label,
+      hint: statusTag(j),
+      icon: j.status === 'running' ? 'refresh' : j.status === 'done' ? 'check' : j.status === 'error' ? 'alert' : 'x',
+      onClick: () => reopenReviewJob(j.id)
+    }))
+  ]
+  if (running.length) {
+    items.push('-', {
+      label: t('Stop all running reviews ({n})', { n: running.length }),
+      icon: 'x',
+      danger: true,
+      onClick: async () => {
+        await Promise.all(running.map((j) => request('ai.reviewJob.cancel', { id: j.id }).catch(() => {})))
+        syncReviewJobs({ silent: true })
+      }
+    })
+  }
+  if (finished.length) {
+    items.push(running.length ? null : '-', {
+      label: t('Clear finished reviews ({n})', { n: finished.length }),
+      icon: 'trash',
+      onClick: async () => {
+        await request('ai.reviewJob.dismiss', { all: true }).catch(() => {})
+        syncReviewJobs({ silent: true })
+      }
+    })
+  }
+  menu(anchor, items.filter(Boolean))
+}
+
+async function getAiReviewPrefs(fresh = false) {
+  if (!fresh && _aiReviewPrefsCache) return _aiReviewPrefsCache
+  if (!fresh && _aiReviewPrefsPromise) return _aiReviewPrefsPromise
+  _aiReviewPrefsPromise = request('ai.settings', fresh ? { freshOcr: true } : {}, 12000)
+    .then((r) => {
+      _aiReviewPrefsCache = {
+        agent: r?.agent || 'agy',
+        reviewEngine: r?.reviewEngine || 'auto',
+        ocrEffort: r?.ocrEffort || 'medium',
+        ocr: r?.ocr || { available: false, version: '', configured: false }
+      }
+      return _aiReviewPrefsCache
+    })
+    .catch(() => _aiReviewPrefsCache || { agent: 'agy', reviewEngine: 'auto', ocrEffort: 'medium', ocr: { available: false, version: '', configured: false } })
+    .finally(() => {
+      _aiReviewPrefsPromise = null
+    })
+  return _aiReviewPrefsPromise
+}
+
+function resolveEffectiveReviewEngine(prefs, override = '') {
+  const want = override || prefs?.reviewEngine || 'auto'
+  const isRemote = String(state.repo || '').startsWith('ssh://')
+  const hasOcr = Boolean(prefs?.ocr?.available) && !isRemote
+  if (want === 'builtin') return 'builtin'
+  if (want === 'ocr-native') return hasOcr ? 'ocr-native' : 'builtin'
+  if (want === 'ocr-agy') return hasOcr ? 'ocr-agy' : 'builtin'
+  if (want === 'ocr-delegate') return hasOcr ? 'ocr-delegate' : 'builtin'
+  if (!hasOcr) return 'builtin'
+  return prefs?.ocr?.configured ? 'ocr-native' : 'ocr-agy'
+}
+
+function isOcrConfigErrorMsg(msg) {
+  return /ocr config provider|OCR_LLM_URL|opencodereview\/config\.json|resolve llm endpoint|no valid llm endpoint/i.test(String(msg || ''))
+}
+
+async function agyReviewWorkingTree({ engineOverride = '', mode = 'smart', sendToMainChat = false } = {}) {
   const st = state.status
   if (!st || !state.repo) return
+  const prefs = await getAiReviewPrefs()
+  const engine = sendToMainChat
+    ? prefs?.ocr?.available && !String(state.repo).startsWith('ssh://')
+      ? 'ocr-delegate'
+      : 'builtin'
+    : resolveEffectiveReviewEngine(prefs, engineOverride)
+  if (!sendToMainChat && (engine === 'ocr-native' || engine === 'ocr-agy' || engine === 'builtin')) {
+    const existing = findExistingReviewJob({ repo: state.repo, staged: true }, mode === 'deep' ? '' : '')
+    if (existing && (!mode || existing.mode === mode)) return reopenReviewJob(existing.id)
+    return localReviewModal({ staged: true, initialEngine: engine, initialMode: mode })
+  }
+  if (engine === 'ocr-delegate') {
+    try {
+      const r = await request('ai.ocrDelegate', { repo: state.repo, mode: 'workspace' }, 25000)
+      if (r?.ok && r.prompt) {
+        await ggAiDispatch({
+          title: t('Review changes (OCR)'),
+          prompt: r.prompt,
+          cliFallback: () => localReviewModal({ staged: true, initialMode: mode })
+        })
+        return
+      }
+    } catch {}
+  }
   const files = (st.files || []).slice(0, 30)
   const stagedLbl = t('staged')
   const unstagedLbl = t('unstaged')
@@ -2988,29 +3180,279 @@ async function agyReviewWorkingTree() {
   await ggAiDispatch({
     title: t('Review changes'),
     prompt,
-    cliFallback: () => localReviewModal()
+    cliFallback: () => localReviewModal({ staged: true, initialMode: mode })
   })
 }
 
-async function aiReviewCurrentFile(f) {
+async function aiReviewCurrentFile(f, { engineOverride = '', mode = 'smart', sendToMainChat = false, btn = null } = {}) {
   if (!state.repo || !f?.file) return
-  let snippet = ''
+  const prefs = await getAiReviewPrefs()
+  const isRemote = String(state.repo).startsWith('ssh://')
+  const engine = sendToMainChat
+    ? prefs?.ocr?.available && !isRemote
+      ? 'ocr-delegate'
+      : 'builtin'
+    : engineOverride === 'builtin-cli'
+      ? 'builtin-cli'
+      : resolveEffectiveReviewEngine(prefs, engineOverride)
+  if (!sendToMainChat && (engine === 'ocr-native' || engine === 'ocr-agy' || engine === 'builtin-cli' || engine === 'builtin')) {
+    const targetEngine = engine === 'builtin-cli' ? 'builtin' : engine
+    const existing = findExistingReviewJob({ repo: state.repo, kind: 'file', file: f.file, commit: f.commit || '' }, engineOverride ? targetEngine : '')
+    if (existing && (existing.status === 'running' || existing.mode === mode)) return reopenReviewJob(existing.id)
+    return localReviewModal({
+      file: f.file,
+      commit: f.commit || '',
+      subject: f.subject || '',
+      staged: Boolean(f.staged),
+      diffText: f.diffText || '',
+      initialEngine: targetEngine,
+      initialMode: mode
+    })
+  }
+  const setLoading = (on) => {
+    if (!btn) return
+    btn.disabled = on
+    btn.classList.toggle('is-busy', on)
+  }
+  setLoading(true)
   try {
-    const raw = f.diffText || (await call('diff', { file: f.file, staged: Boolean(f.staged), untracked: Boolean(f.untracked) }))
+    let raw = f.diffText
+    if (!raw) {
+      try {
+        raw = f.commit
+          ? await call('commitFileDiff', { hash: f.commit, file: f.file })
+          : await call('diff', { file: f.file, staged: Boolean(f.staged), untracked: Boolean(f.untracked) })
+      } catch {}
+    }
+    if (engine === 'ocr-delegate') {
+      try {
+        const r = await request(
+          'ai.ocrDelegate',
+          {
+            repo: state.repo,
+            mode: 'file',
+            commit: f.commit || '',
+            file: f.file,
+            subject: f.subject || '',
+            staged: Boolean(f.staged),
+            diffText: String(raw || '')
+          },
+          20000
+        )
+        if (r?.ok && r.prompt) {
+          await ggAiDispatch({
+            title: `${basename(f.file)} (OCR)`,
+            prompt: r.prompt,
+            cliFallback: () =>
+              localReviewModal({
+                file: f.file,
+                commit: f.commit || '',
+                subject: f.subject || '',
+                staged: Boolean(f.staged),
+                diffText: String(raw || ''),
+                initialMode: mode
+              })
+          })
+          return
+        }
+      } catch {}
+    }
     const lines = String(raw || '').split('\n')
-    snippet = lines.slice(0, 180).join('\n') + (lines.length > 180 ? `\n… (truncated ${lines.length - 180} lines)` : '')
-  } catch {}
-  const prompt = t('Please review the following {state} diff for `{file}` in repository `{repo}`, highlighting potential bugs, edge cases, or improvements:\n\n```diff\n{diff}\n```', {
-    state: f.staged ? t('staged') : t('unstaged'),
-    file: f.file,
-    repo: state.repo,
-    diff: snippet || '(diff unavailable)'
-  })
-  await ggAiDispatch({
-    title: basename(f.file),
-    prompt,
-    cliFallback: () => localReviewModal()
-  })
+    const snippet = lines.slice(0, 320).join('\n') + (lines.length > 320 ? `\n… (truncated ${lines.length - 320} lines)` : '')
+    const prompt = f.commit
+      ? t('Please review the diff for `{file}` in commit `{sha}` ({subject}) of repository `{repo}`, highlighting potential bugs, edge cases, or improvements:\n\n```diff\n{diff}\n```', {
+          file: f.file,
+          sha: f.commit.slice(0, 7),
+          subject: f.subject || '',
+          repo: state.repo,
+          diff: snippet || '(diff unavailable)'
+        })
+      : t('Please review the following {state} diff for `{file}` in repository `{repo}`, highlighting potential bugs, edge cases, or improvements:\n\n```diff\n{diff}\n```', {
+          state: f.staged ? t('staged') : t('unstaged'),
+          file: f.file,
+          repo: state.repo,
+          diff: snippet || '(diff unavailable)'
+        })
+    await ggAiDispatch({
+      title: basename(f.file),
+      prompt,
+      cliFallback: () =>
+        localReviewModal({
+          file: f.file,
+          commit: f.commit || '',
+          subject: f.subject || '',
+          staged: Boolean(f.staged),
+          diffText: String(raw || ''),
+          initialMode: mode
+        })
+    })
+  } finally {
+    setLoading(false)
+  }
+}
+
+async function aiReviewCommitFiles(c, { engineOverride = '', mode = 'smart', sendToMainChat = false, btn = null } = {}) {
+  if (!state.repo || !c?.hash) return
+  const short = c.hash.slice(0, 7)
+  const subject = (c.message || c.subject || '').split('\n')[0] || ''
+  const files = c.files || []
+  const prefs = await getAiReviewPrefs()
+  const isRemote = String(state.repo).startsWith('ssh://')
+  const engine = sendToMainChat
+    ? prefs?.ocr?.available && !isRemote
+      ? 'ocr-delegate'
+      : 'builtin'
+    : engineOverride === 'builtin-cli'
+      ? 'builtin-cli'
+      : resolveEffectiveReviewEngine(prefs, engineOverride)
+
+  if (!sendToMainChat && (engine === 'ocr-native' || engine === 'ocr-agy' || engine === 'builtin-cli' || engine === 'builtin')) {
+    const targetEngine = engine === 'builtin-cli' ? 'builtin' : engine
+    const existing = findExistingReviewJob({ repo: state.repo, kind: 'commit', commit: c.hash }, engineOverride ? targetEngine : '')
+    if (existing && (existing.status === 'running' || existing.mode === mode)) return reopenReviewJob(existing.id)
+    return localReviewModal({ commit: c.hash, subject, files, initialEngine: targetEngine, initialMode: mode })
+  }
+
+  const setLoading = (on) => {
+    if (!btn) return
+    btn.disabled = on
+    btn.classList.toggle('is-busy', on)
+  }
+  setLoading(true)
+  try {
+    if (engine === 'ocr-delegate') {
+      try {
+        const r = await request(
+          'ai.ocrDelegate',
+          {
+            repo: state.repo,
+            mode: 'commit',
+            commit: c.hash,
+            subject,
+            files: files.map((f) => ({ path: f.path, status: f.status, add: f.add, del: f.del }))
+          },
+          25000
+        )
+        if (r?.ok && r.prompt) {
+          await ggAiDispatch({
+            title: t('Review commit {sha} (OCR)', { sha: short }),
+            prompt: r.prompt,
+            cliFallback: () => localReviewModal({ commit: c.hash, subject, files, initialMode: mode })
+          })
+          return
+        }
+      } catch {}
+    }
+
+    const fileLines = files
+      .slice(0, 40)
+      .map((f) => `- [${f.status || 'M'}] \`${f.path}\`${f.add != null && f.add !== '-' ? ` (+${f.add} / -${f.del})` : ''}`)
+      .join('\n')
+    const moreLine = files.length > 40 ? `\n- … (+${files.length - 40})` : ''
+    const prompt = t(
+      'Please review ALL {n} changed files in commit `{sha}` ({subject}) of repository `{repo}`.\n\nChanged files:\n{files}\n\nInspect the diffs via `git --no-pager show --no-color {sha}` (or per-file diffs), then report:\n1. Verdict (`READY` / `FIX FIRST` / `OK WITH NOTES`) and brief impact summary.\n2. Concrete defects (bugs, edge cases, security, regressions) with exact `path:line` and suggested fixes.\n3. Minor improvements only if worthwhile; do not praise or restate the diff.',
+      {
+        n: files.length,
+        sha: short,
+        subject,
+        repo: state.repo,
+        files: (fileLines || '- (no files listed)') + moreLine
+      }
+    )
+    await ggAiDispatch({
+      title: t('Review commit {sha}', { sha: short }),
+      prompt,
+      cliFallback: () => localReviewModal({ commit: c.hash, subject, files, initialMode: mode })
+    })
+  } finally {
+    setLoading(false)
+  }
+}
+
+async function openCommitReviewMenu(anchor, c, subject) {
+  const prefs = await getAiReviewPrefs()
+  const activeEngine = resolveEffectiveReviewEngine(prefs)
+  const smartHint =
+    activeEngine === 'ocr-native'
+      ? t('Default · Fast OCR')
+      : activeEngine === 'ocr-agy'
+        ? t('Default · Fast & no key')
+        : t('Default · Fast')
+  const items = [
+    { header: t('Review all {n} files', { n: (c.files || []).length }) },
+    {
+      label: t('Smart Review ✓'),
+      hint: smartHint,
+      icon: 'sparkle',
+      onClick: () => aiReviewCommitFiles(c, { mode: 'smart' })
+    },
+    {
+      label: t('Deep Review'),
+      hint: t('Thorough · background'),
+      icon: 'wand',
+      onClick: () => aiReviewCommitFiles(c, { mode: 'deep' })
+    },
+    '-',
+    {
+      label: t('Send to Main Chat'),
+      hint: t('Let main Agent edit'),
+      icon: 'right',
+      onClick: () => aiReviewCommitFiles(c, { sendToMainChat: true })
+    },
+    '-',
+    {
+      label: t('Review engine & API settings…'),
+      icon: 'settings',
+      onClick: () => {
+        state.settingsCat = 'ai'
+        setTab('settings')
+      }
+    }
+  ]
+  menu(anchor, items)
+}
+
+async function openFileReviewMenu(anchor, focusObj) {
+  const prefs = await getAiReviewPrefs()
+  const activeEngine = resolveEffectiveReviewEngine(prefs)
+  const smartHint =
+    activeEngine === 'ocr-native'
+      ? t('Default · Fast OCR')
+      : activeEngine === 'ocr-agy'
+        ? t('Default · Fast & no key')
+        : t('Default · Fast')
+  const items = [
+    { header: t('Review {file}', { file: basename(focusObj.file) }) },
+    {
+      label: t('Smart Review ✓'),
+      hint: smartHint,
+      icon: 'sparkle',
+      onClick: () => aiReviewCurrentFile(focusObj, { mode: 'smart' })
+    },
+    {
+      label: t('Deep Review'),
+      hint: t('Thorough · background'),
+      icon: 'wand',
+      onClick: () => aiReviewCurrentFile(focusObj, { mode: 'deep' })
+    },
+    '-',
+    {
+      label: t('Send to Main Chat'),
+      hint: t('Let main Agent edit'),
+      icon: 'right',
+      onClick: () => aiReviewCurrentFile(focusObj, { sendToMainChat: true })
+    },
+    '-',
+    {
+      label: t('Review engine & API settings…'),
+      icon: 'settings',
+      onClick: () => {
+        state.settingsCat = 'ai'
+        setTab('settings')
+      }
+    }
+  ]
+  menu(anchor, items)
 }
 
 async function aiExplainFocusedCommit(f) {
@@ -3207,6 +3649,38 @@ function renderBanner() {
         h('span', null, t('Copy AI Context'))
       )
 
+  if (!_reviewJobsBooted) {
+    _reviewJobsBooted = true
+    syncReviewJobs({ silent: true })
+  }
+  const allJobs = state.reviewJobs || []
+  const runningJobs = allJobs.filter((j) => j.status === 'running')
+  const unseenDoneJobs = allJobs.filter((j) => j.status === 'done' && !j.seen)
+  let jobsPill = null
+  if (allJobs.length > 0) {
+    const modeCls = runningJobs.length ? 'is-running' : unseenDoneJobs.length ? 'is-done' : 'is-idle'
+    const pillText = runningJobs.length
+      ? runningJobs.length === 1
+        ? t('Reviewing {label} · {s}s', { label: runningJobs[0].label, s: Math.max(1, Math.round((runningJobs[0].elapsedMs || 0) / 1000)) })
+        : t('Reviewing ({n})', { n: runningJobs.length })
+      : unseenDoneJobs.length
+        ? unseenDoneJobs.length === 1
+          ? t('Review ready: {label}', { label: unseenDoneJobs[0].label })
+          : t('Reviews ready ({n})', { n: unseenDoneJobs.length })
+        : t('Reviews ({n})', { n: allJobs.length })
+    jobsPill = h(
+      'button',
+      {
+        type: 'button',
+        class: `gg-strip-jobs ${modeCls}`,
+        title: t('View or manage background AI review tasks'),
+        onClick: (e) => openReviewJobsMenu(e.currentTarget)
+      },
+      h('span', { class: 'gg-strip-jobs-dot' }),
+      h('span', { class: 'ellipsis' }, pillText)
+    )
+  }
+
   b.append(
     h(
       'div',
@@ -3226,6 +3700,7 @@ function renderBanner() {
       h(
         'div',
         { class: 'gg-strip-right' },
+        jobsPill,
         ctxPill,
         ctxAction &&
           h(
@@ -4247,7 +4722,7 @@ function imagePreview(f, images) {
   return h('div', { class: 'img-preview' + (sides.length > 1 ? ' two' : '') }, ...sides)
 }
 
-async function showDiff(title, loader, actions = [], hunkActions, images) {
+async function showDiff(title, loader, actions = [], hunkActions, images, meta = null) {
   // In the Commit and Stash tabs the diff opens beside the list, not over it.
   const rawPane = IN_TAB && !isNarrowShell() && (state.tab === 'changes' || state.tab === 'stash') ? document.querySelector('#main .diff-pane') : null
   const pane = rawPane && getComputedStyle(rawPane).display !== 'none' ? rawPane : null
@@ -4280,8 +4755,40 @@ async function showDiff(title, loader, actions = [], hunkActions, images) {
         return
       }
       const st = ggParseDiffStats(text)
-      const focusObj = { kind: 'file', file: title, staged: hunkActions === HUNK_UNSTAGE, diffText: text }
+      const realPath = meta?.filePath || title
+      const focusObj = {
+        kind: 'file',
+        file: realPath,
+        displayTitle: title,
+        commit: meta?.commit || null,
+        subject: meta?.subject || '',
+        staged: hunkActions === HUNK_UNSTAGE,
+        diffText: text
+      }
       setActiveFocus(focusObj)
+      getAiReviewPrefs().catch(() => {})
+      const fileReviewBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'gg-chip-btn gg-diff-ai-btn gg-ai-split-main',
+          title: t('Ask AI to review this file diff'),
+          onClick: (e) => aiReviewCurrentFile(focusObj, { btn: e.currentTarget })
+        },
+        icon('sparkle', 10),
+        t('AI Review')
+      )
+      const fileReviewCaret = h(
+        'button',
+        {
+          type: 'button',
+          class: 'gg-chip-btn gg-diff-ai-btn gg-ai-split-caret',
+          title: t('Choose AI review engine'),
+          'aria-label': t('Choose AI review engine'),
+          onClick: (e) => openFileReviewMenu(e.currentTarget, focusObj)
+        },
+        icon('down', 10)
+      )
       const telemetryBar =
         (st.hunks > 0 || st.add > 0 || st.del > 0) &&
         h(
@@ -4291,13 +4798,8 @@ async function showDiff(title, loader, actions = [], hunkActions, images) {
           st.hunks > 0 && h('span', { class: 'gg-pill' }, st.hunks === 1 ? t('{n} hunk', { n: st.hunks }) : t('{n} hunks', { n: st.hunks })),
           h('span', { class: 'grow' }),
           ggDiffMeter(st.add, st.del, st.files > 1 ? st.files : null),
-          h(
-            'button',
-            { type: 'button', class: 'gg-chip-btn gg-diff-ai-btn', title: t('Ask AI to review this file diff'), onClick: () => aiReviewCurrentFile(focusObj) },
-            icon('sparkle', 10),
-            t('AI Review')
-          ),
-          iconBtn('copy', t('Copy path'), () => copy(title), { class: 'icon-btn gg-mini-copy' })
+          h('div', { class: 'gg-ai-split' }, fileReviewBtn, fileReviewCaret),
+          iconBtn('copy', t('Copy path'), () => copy(realPath), { class: 'icon-btn gg-mini-copy' })
         )
       append(clear(body), [
         telemetryBar,
@@ -5749,6 +6251,48 @@ function commitBody(c, { inline = false } = {}) {
       onInput: () => drawFiles()
     })
 
+  let reviewAllSplit = null
+  if (c.files?.length > 0) {
+    const reviewAllBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'gg-chip-btn gg-diff-ai-btn gg-ai-split-main gg-ci-review-all-btn',
+        title: t('Ask AI to review all {n} files in this commit', { n: c.files.length }),
+        onClick: (e) => aiReviewCommitFiles(c, { btn: e.currentTarget })
+      },
+      icon('sparkle', 11),
+      t('AI Review All')
+    )
+    const reviewAllCaret = h(
+      'button',
+      {
+        type: 'button',
+        class: 'gg-chip-btn gg-diff-ai-btn gg-ai-split-caret',
+        title: t('Choose AI review engine'),
+        'aria-label': t('Choose AI review engine'),
+        onClick: (e) => openCommitReviewMenu(e.currentTarget, c, subject)
+      },
+      icon('down', 10)
+    )
+    reviewAllSplit = h('div', { class: 'gg-ai-split' }, reviewAllBtn, reviewAllCaret)
+    getAiReviewPrefs()
+      .then((prefs) => {
+        if (!reviewAllBtn.isConnected) return
+        const eff = resolveEffectiveReviewEngine(prefs)
+        const engineLabel =
+          eff === 'ocr-agy'
+            ? t('OCR Rules + Antigravity (in-panel)')
+            : eff === 'ocr-delegate'
+              ? `open-code-review ${prefs?.ocr?.version || ''} (Delegation)`.trim()
+              : eff === 'ocr-native'
+                ? `open-code-review ${prefs?.ocr?.version || ''} (Native)`.trim()
+                : t('Built-in AI')
+        reviewAllBtn.title = t('Review all {n} files in this commit via {engine}', { n: c.files.length, engine: engineLabel })
+      })
+      .catch(() => {})
+  }
+
   filesBox.append(
     h(
       'div',
@@ -5760,7 +6304,7 @@ function commitBody(c, { inline = false } = {}) {
         ggDiffMeter(totalAdd, totalDel),
         c.parents?.length > 1 && h('span', { class: 'dim gg-ci-vs' }, t('vs first parent {hash}', { hash: c.parents[0].slice(0, 7) }))
       ),
-      filterIn
+      (filterIn || reviewAllSplit) && h('div', { class: 'gg-ci-files-actions' }, filterIn, reviewAllSplit)
     ),
     fileListEl
   )
@@ -5783,7 +6327,15 @@ function commitBody(c, { inline = false } = {}) {
           {
             class: `item gg-ci-file s-${(f.status || 'M').toLowerCase()}`,
             title: f.orig ? `${f.orig} → ${f.path}` : f.path,
-            onClick: () => showDiff(`${basename(f.path)} @ ${short}`, () => call('commitFileDiff', { hash: c.hash, file: f.path }), [], undefined, { old: c.parents?.length ? c.parents[0] : null, new: c.hash })
+            onClick: () =>
+              showDiff(
+                `${basename(f.path)} @ ${short}`,
+                () => call('commitFileDiff', { hash: c.hash, file: f.path }),
+                [],
+                undefined,
+                { old: c.parents?.length ? c.parents[0] : null, new: c.hash },
+                { filePath: f.path, commit: c.hash, subject }
+              )
           },
           h('span', { class: `status-letter s-${f.status}` }, f.status),
           h('div', { class: 'gg-ci-file-path grow' }, h('span', { class: 'file-name' }, basename(f.path)), dirname(f.path) && h('span', { class: 'file-dir' }, dirname(f.path))),
@@ -7186,28 +7738,81 @@ async function forgeConnectionsSection() {
 }
 
 async function aiSettingsSection() {
-  const data = await request('ai.settings', {}, 15000).catch(() => null)
+  const [data, ocrCfgInit] = await Promise.all([
+    request('ai.settings', { freshOcr: true }, 15000).catch(() => null),
+    request('ai.ocrConfig', {}, 15000).catch(() => null)
+  ])
   if (!data) return null
+  _aiReviewPrefsCache = {
+    agent: data.agent || 'agy',
+    reviewEngine: data.reviewEngine || 'auto',
+    ocrEffort: data.ocrEffort || 'medium',
+    ocr: data.ocr || { available: false, version: '', configured: false }
+  }
   const agents = data.agents || []
   const agyModels = data.agyModels || []
+  const ocr = data.ocr || { available: false, version: '', configured: false }
   const agentSel = h(
     'select',
     null,
     agents.map((a) =>
-      h('option', { value: a.id, selected: a.id === data.agent }, `${a.name}${a.id === 'agy' ? '（默认）' : ''}${a.available ? '' : '（未检测到 CLI）'}`)
+      h('option', { value: a.id, selected: a.id === data.agent }, `${a.name}${a.id === 'agy' ? '（默认）' : ''}${a.available ? '' : '（未检测到）'}`)
     )
   )
   const modelSel = h(
     'select',
     null,
-    h('option', { value: '', selected: !data.model }, '跟随 Antigravity 当前默认模型'),
+    h('option', { value: '', selected: !data.model }, '跟随 Antigravity 默认模型'),
     agyModels.map((m) => h('option', { value: m.id, selected: m.id === data.model }, m.label))
   )
+  const curEng = data.reviewEngine || 'auto'
+  const reviewEngineSel = h(
+    'select',
+    null,
+    h('option', { value: 'auto', selected: curEng === 'auto' }, t('Auto (recommended)')),
+    h('option', { value: 'ocr-agy', selected: curEng === 'ocr-agy' }, t('OCR Rules + Antigravity (no key)')),
+    h('option', { value: 'ocr-native', selected: curEng === 'ocr-native' }, t('OCR Native Pipeline (needs key)')),
+    h('option', { value: 'builtin', selected: curEng === 'builtin' || curEng === 'ocr-delegate' }, t('Built-in only (no OCR)'))
+  )
   const modelRow = h('div', { class: 'field', style: { display: data.agent === 'agy' ? '' : 'none' } }, h('label', null, 'Antigravity 模型'), modelSel)
+  const engineTip = h('div', { class: 'dim gg-ocr-hint' })
+  const paintEngineTip = () => {
+    const v = reviewEngineSel.value
+    if (!ocr.available) {
+      engineTip.textContent = t('Using built-in AI. Install `ocr` optionally for multi-language review rules.')
+    } else if (v === 'auto') {
+      engineTip.textContent = t('Uses OCR Native when an API key is configured; otherwise runs OCR Rules + Antigravity (no key).')
+    } else if (v === 'ocr-agy') {
+      engineTip.textContent = t('Runs OCR file filtering & rules locally, evaluated by your Antigravity model (no extra API key).')
+    } else if (v === 'ocr-native') {
+      engineTip.textContent = t('Runs OCR multi-agent pipeline with your own LLM API key configured below.')
+    } else {
+      engineTip.textContent = t('Reviews diffs directly with the selected AI CLI without OCR rules.')
+    }
+  }
+  paintEngineTip()
+
+  let openOcrDrawer = null
   const saveAi = async () => {
     modelRow.style.display = agentSel.value === 'agy' ? '' : 'none'
+    paintEngineTip()
+    if (reviewEngineSel.value === 'ocr-native' && !(_aiReviewPrefsCache?.ocr?.configured) && openOcrDrawer) {
+      openOcrDrawer(true)
+    }
     try {
-      await request('ai.settings', { agent: agentSel.value, model: modelSel.value }, 15000)
+      const updated = await request(
+        'ai.settings',
+        { agent: agentSel.value, model: modelSel.value, reviewEngine: reviewEngineSel.value },
+        15000
+      )
+      if (updated) {
+        _aiReviewPrefsCache = {
+          agent: updated.agent || agentSel.value,
+          reviewEngine: updated.reviewEngine || reviewEngineSel.value,
+          ocrEffort: updated.ocrEffort || _aiReviewPrefsCache.ocrEffort,
+          ocr: updated.ocr || ocr
+        }
+      }
       toast('已保存 AI 引擎设置', 'ok', 2000)
     } catch (e) {
       toast(e.message, 'error')
@@ -7215,17 +7820,271 @@ async function aiSettingsSection() {
   }
   agentSel.addEventListener('change', saveAi)
   modelSel.addEventListener('change', saveAi)
+  reviewEngineSel.addEventListener('change', saveAi)
+
+  const ocrStatusPill = ocr.available
+    ? h('span', { class: 'pill gg-ocr-pill-ok', style: { marginLeft: '6px' } }, `OCR ${ocr.version || 'CLI'}`)
+    : h('span', { class: 'pill', style: { marginLeft: '6px' } }, t('OCR not installed'))
+
+  // Restrained collapsible OCR Native API Key block (0600 ~/.opencodereview/config.json)
+  let ocrProviderCard = null
+  if (!ocr.available) {
+    ocrProviderCard = h(
+      'div',
+      { class: 'gg-ocr-bar' },
+      h('span', { class: 'dim', style: { fontSize: '11.5px' } }, t('Install open-code-review (`ocr`) to enable rule-based & multi-agent review.')),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm',
+          onClick: () => {
+            copy('npm install -g @alibaba-group/open-code-review')
+            toast(t('Copied OCR install command'), 'ok', 2400)
+          }
+        },
+        icon('copy', 11),
+        t('Copy install command')
+      )
+    )
+  } else if (!ocrCfgInit) {
+    // Graceful fallback if an older MCP server process hasn't restarted yet
+    ocrProviderCard = h(
+      'div',
+      { class: 'gg-ocr-bar' },
+      h(
+        'div',
+        { class: 'gg-ocr-bar-info' },
+        h('span', { class: 'gg-ocr-cfg-title' }, icon('lock', 12), t('OCR Native API Key')),
+        h('span', { class: 'dim', style: { fontSize: '11px' } }, t('Reload the Git Control plugin to configure in-panel, or run `ocr config provider` in terminal.'))
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm',
+          onClick: () => {
+            copy('ocr config provider')
+            toast(t('Copied: ocr config provider'), 'ok', 2200)
+          }
+        },
+        icon('copy', 11),
+        'ocr config provider'
+      )
+    )
+  } else {
+    let curCfg = ocrCfgInit
+    let expanded = curEng === 'ocr-native' && !curCfg.configured
+    const providers = Array.isArray(curCfg.providers) && curCfg.providers.length ? curCfg.providers : []
+    const provSel = h(
+      'select',
+      null,
+      providers.map((p) =>
+        h(
+          'option',
+          { value: p.id, selected: curCfg.isCustom ? p.id === 'custom' : p.id === (curCfg.provider || 'deepseek') },
+          p.label
+        )
+      )
+    )
+    const customNameIn = h('input', { type: 'text', value: curCfg.customName || 'custom-gateway', placeholder: 'my-gateway' })
+    const protoSel = h(
+      'select',
+      null,
+      h('option', { value: 'openai', selected: (curCfg.protocol || 'openai') === 'openai' }, 'OpenAI Chat Completions (/v1)'),
+      h('option', { value: 'anthropic', selected: curCfg.protocol === 'anthropic' }, 'Anthropic Messages API'),
+      h('option', { value: 'openai-responses', selected: curCfg.protocol === 'openai-responses' }, 'OpenAI Responses API')
+    )
+    const modelIn = h('input', { type: 'text', value: curCfg.model || '', placeholder: 'deepseek-chat' })
+    const urlIn = h('input', { type: 'url', value: curCfg.url || '', placeholder: '' })
+    const keyIn = h('input', {
+      type: 'password',
+      autocomplete: 'new-password',
+      spellcheck: 'false',
+      value: '',
+      placeholder: ''
+    })
+    const customRow = h(
+      'div',
+      { class: 'gg-ocr-cfg-row' },
+      h('div', { class: 'field' }, h('label', null, t('Custom provider ID')), customNameIn),
+      h('div', { class: 'field' }, h('label', null, t('API protocol')), protoSel)
+    )
+    const cfgStatusEl = h('div', { class: 'gg-ocr-cfg-status dim' })
+    const keyBadge = h('span', { class: 'pill' })
+    const toggleBtn = h('button', { type: 'button', class: 'btn sm' })
+    const clearKeyBtn = h('button', { type: 'button', class: 'btn sm' }, icon('trash', 11), t('Clear key'))
+    const saveCfgBtn = h('button', { type: 'button', class: 'btn sm primary' }, icon('lock', 11), t('Save OCR config'))
+    const testCfgBtn = h('button', { type: 'button', class: 'btn sm' }, icon('check', 11), t('Test connection'))
+
+    const formBody = h(
+      'div',
+      { class: 'gg-ocr-cfg-body' },
+      h(
+        'div',
+        { class: 'dim gg-ocr-cfg-note' },
+        t('Saved locally to ~/.opencodereview/config.json (0600). Never committed or echoed.')
+      ),
+      h(
+        'div',
+        { class: 'gg-ocr-cfg-row' },
+        h('div', { class: 'field' }, h('label', null, t('Provider')), provSel),
+        h('div', { class: 'field' }, h('label', null, t('Model ID')), modelIn)
+      ),
+      customRow,
+      h(
+        'div',
+        { class: 'gg-ocr-cfg-row' },
+        h('div', { class: 'field' }, h('label', null, t('API Key (masked)')), keyIn),
+        h('div', { class: 'field' }, h('label', null, t('Base URL (optional)')), urlIn)
+      ),
+      h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginTop: '2px' } }, saveCfgBtn, testCfgBtn, clearKeyBtn),
+      cfgStatusEl
+    )
+
+    const syncExpanded = () => {
+      formBody.style.display = expanded ? '' : 'none'
+      append(clear(toggleBtn), [expanded ? t('Collapse') : curCfg.configured ? t('Edit') : t('Configure'), icon('down', 10)])
+      toggleBtn.classList.toggle('is-open', expanded)
+    }
+    openOcrDrawer = (on) => {
+      expanded = Boolean(on)
+      syncExpanded()
+    }
+    toggleBtn.addEventListener('click', () => {
+      expanded = !expanded
+      syncExpanded()
+    })
+
+    const syncProvFields = () => {
+      const pInfo = providers.find((p) => p.id === provSel.value) || providers[0] || {}
+      const isCust = provSel.value === 'custom'
+      customRow.style.display = isCust ? '' : 'none'
+      modelIn.placeholder = pInfo.placeholderModel || 'model-id'
+      urlIn.placeholder = isCust ? 'https://api.example.com/v1' : pInfo.defaultUrl ? t('Optional (default: {url})', { url: pInfo.defaultUrl }) : ''
+      const sameProvider = isCust ? curCfg.isCustom : curCfg.provider === provSel.value
+      const hasSavedKey = sameProvider && curCfg.hasApiKey
+      keyIn.placeholder = hasSavedKey
+        ? t('Saved ({masked}) — leave blank to keep', { masked: curCfg.maskedKey || '••••' })
+        : t('Enter API Key (0600 local only)')
+      keyBadge.textContent = curCfg.configured
+        ? `${curCfg.provider || 'OCR'}${curCfg.maskedKey ? ` · ${curCfg.maskedKey}` : ''}`
+        : t('Optional · Not configured')
+      keyBadge.className = `pill ${curCfg.configured ? 'gg-ocr-pill-ok' : ''}`
+      clearKeyBtn.disabled = !hasSavedKey
+      syncExpanded()
+    }
+    provSel.addEventListener('change', syncProvFields)
+    syncProvFields()
+
+    const applySavedCfg = (next) => {
+      curCfg = next
+      keyIn.value = ''
+      if (_aiReviewPrefsCache?.ocr) _aiReviewPrefsCache.ocr.configured = Boolean(next?.configured)
+      syncProvFields()
+    }
+
+    saveCfgBtn.addEventListener('click', async () => {
+      saveCfgBtn.disabled = true
+      clear(cfgStatusEl)
+      try {
+        const saved = await request(
+          'ai.ocrConfig',
+          {
+            action: 'save',
+            provider: provSel.value,
+            customName: provSel.value === 'custom' ? customNameIn.value.trim() : '',
+            protocol: protoSel.value,
+            model: modelIn.value.trim(),
+            url: urlIn.value.trim(),
+            apiKey: keyIn.value.trim()
+          },
+          15000
+        )
+        applySavedCfg(saved)
+        cfgStatusEl.className = 'gg-ocr-cfg-status ok'
+        cfgStatusEl.textContent = t('Saved securely to ~/.opencodereview/config.json (chmod 0600)')
+        toast(t('OCR provider config saved (0600)'), 'ok', 2400)
+      } catch (e) {
+        cfgStatusEl.className = 'gg-ocr-cfg-status err'
+        cfgStatusEl.textContent = e.message
+        toast(e.message, 'error')
+      } finally {
+        saveCfgBtn.disabled = false
+      }
+    })
+
+    clearKeyBtn.addEventListener('click', async () => {
+      clearKeyBtn.disabled = true
+      try {
+        const saved = await request(
+          'ai.ocrConfig',
+          {
+            action: 'save',
+            provider: provSel.value,
+            customName: provSel.value === 'custom' ? customNameIn.value.trim() : '',
+            protocol: protoSel.value,
+            model: modelIn.value.trim(),
+            url: urlIn.value.trim(),
+            clearApiKey: true
+          },
+          15000
+        )
+        applySavedCfg(saved)
+        cfgStatusEl.className = 'gg-ocr-cfg-status dim'
+        cfgStatusEl.textContent = t('API key cleared from ~/.opencodereview/config.json')
+        toast(t('API key cleared'), 'ok', 2000)
+      } catch (e) {
+        toast(e.message, 'error')
+      } finally {
+        syncProvFields()
+      }
+    })
+
+    testCfgBtn.addEventListener('click', async () => {
+      testCfgBtn.disabled = true
+      cfgStatusEl.className = 'gg-ocr-cfg-status dim'
+      cfgStatusEl.textContent = t('Testing OCR LLM connection…')
+      try {
+        const r = await request('ai.ocrConfig', { action: 'test' }, 30000)
+        cfgStatusEl.className = `gg-ocr-cfg-status ${r?.ok ? 'ok' : 'err'}`
+        cfgStatusEl.textContent = r?.message || (r?.ok ? t('Connection test passed') : t('Connection test failed'))
+      } catch (e) {
+        cfgStatusEl.className = 'gg-ocr-cfg-status err'
+        cfgStatusEl.textContent = e.message
+      } finally {
+        testCfgBtn.disabled = false
+      }
+    })
+
+    ocrProviderCard = h(
+      'div',
+      { class: 'gg-ocr-cfg-card' },
+      h(
+        'div',
+        { class: 'gg-ocr-cfg-head' },
+        h('span', { class: 'gg-ocr-cfg-title' }, icon('lock', 12), t('OCR Native API Key')),
+        keyBadge,
+        h('span', { class: 'grow' }),
+        toggleBtn
+      ),
+      formBody
+    )
+  }
 
   return h(
     'div',
     { class: 'idp-section agy-ai-section' },
-    h('div', { class: 'section-head' }, 'AI 解释与审阅模型', h('span', { class: 'pill agy-prov-github', style: { marginLeft: '6px' } }, agents.find((a) => a.id === data.agent)?.name || 'Antigravity')),
-    h('div', { class: 'dim', style: { padding: '0 16px 8px', fontSize: '11.5px' } }, '用于「解释提交 / MR」、「AI 生成提交信息」、「AI 代码审阅」和「单文件 AI 解决冲突」，默认直接调用 Antigravity 模型。'),
+    h('div', { class: 'section-head' }, 'AI 解释与审阅模型', h('span', { class: 'pill agy-prov-github', style: { marginLeft: '6px' } }, agents.find((a) => a.id === data.agent)?.name || 'Antigravity'), ocrStatusPill),
+    h('div', { class: 'dim', style: { padding: '0 16px 8px', fontSize: '11.5px' } }, t('Default model and review engine for commit explanations, commit messages, and code review.')),
     h(
       'div',
       { class: 'form', style: { paddingTop: '4px', paddingBottom: '8px' } },
       h('div', { class: 'field' }, h('label', null, 'AI 引擎'), agentSel),
-      modelRow
+      modelRow,
+      h('div', { class: 'field' }, h('label', null, t('Code Review Engine')), reviewEngineSel),
+      engineTip,
+      ocrProviderCard
     )
   )
 }
@@ -8595,33 +9454,214 @@ function reviewBody(md) {
   return el
 }
 
+/** Render structured OCR findings with severity filters, clickable path:line links, and chat handoff. */
+function renderOcrFindingsView(r, { commit = '', subject = '', onOpenFile } = {}) {
+  const findings = Array.isArray(r.findings) ? r.findings : []
+  if (!findings.length) return reviewBody(r.review || '')
+  const wrap = h('div', { class: 'gg-ocr-report' })
+  if (r.summary) wrap.append(h('div', { class: 'gg-ocr-summary' }, r.summary))
+
+  const counts = {
+    all: findings.length,
+    high: findings.filter((f) => f.severity === 'critical' || f.severity === 'high').length,
+    medium: findings.filter((f) => f.severity === 'medium').length,
+    low: findings.filter((f) => f.severity === 'low').length
+  }
+  let filter = 'all'
+  const listEl = h('div', { class: 'gg-ocr-list' })
+  const tabs = [
+    ['all', t('All ({n})', { n: counts.all })],
+    ...(counts.high ? [['high', t('Critical/High ({n})', { n: counts.high })]] : []),
+    ...(counts.medium ? [['medium', t('Medium ({n})', { n: counts.medium })]] : []),
+    ...(counts.low ? [['low', t('Low ({n})', { n: counts.low })]] : [])
+  ]
+  const bar = h(
+    'div',
+    { class: 'gg-ocr-filter-bar' },
+    ...tabs.map(([id, label]) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: `gg-chip-btn ${id === filter ? 'on' : ''}`,
+          'data-sev': id,
+          onClick: () => {
+            filter = id
+            bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.sev === filter))
+            draw()
+          }
+        },
+        label
+      )
+    )
+  )
+
+  const sevLabel = (s) =>
+    ({
+      critical: t('Critical'),
+      high: t('High'),
+      medium: t('Medium'),
+      low: t('Low')
+    })[s] || s
+
+  const draw = () => {
+    clear(listEl)
+    const shown = findings.filter((f) => {
+      if (filter === 'all') return true
+      if (filter === 'high') return f.severity === 'critical' || f.severity === 'high'
+      return f.severity === filter
+    })
+    for (const f of shown) {
+      const locText = f.file ? (f.line ? `${f.file}:${f.line}${f.endLine ? `-${f.endLine}` : ''}` : f.file) : ''
+      const locBtn =
+        locText &&
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'linkish mono review-ref gg-ocr-loc',
+            title: f.line ? t('Open {file} (line {line})', { file: f.file, line: f.line }) : f.file,
+            onClick: () => {
+              if (onOpenFile) onOpenFile(f)
+              else request('file.open', { repo: state.repo, file: f.file, line: f.line || 1 }).catch((e) => toast(e.message, 'error'))
+            }
+          },
+          locText
+        )
+      listEl.append(
+        h(
+          'div',
+          { class: `gg-ocr-card sev-${f.severity}` },
+          h(
+            'div',
+            { class: 'gg-ocr-card-head' },
+            h('span', { class: `gg-ocr-sev sev-${f.severity}` }, sevLabel(f.severity)),
+            f.category && h('span', { class: 'gg-pill' }, f.category),
+            locBtn
+          ),
+          f.title && f.title !== f.message && h('div', { class: 'gg-ocr-card-title' }, f.title),
+          h('div', { class: 'gg-ocr-card-msg' }, f.message),
+          f.suggestion && h('div', { class: 'gg-ocr-card-sug' }, h('b', null, t('Suggested fix: ')), f.suggestion)
+        )
+      )
+    }
+  }
+  draw()
+  wrap.append(bar, listEl)
+  return wrap
+}
+
 /**
- * AI review on this machine: a branch before its merge request ({ source, target }), or the staged
- * changes before a commit ({ staged: true }). Ends with the next step: create the merge request, or
- * back to committing.
+ * AI review on this machine: a commit ({ commit, subject, files }), a branch before its merge request
+ * ({ source, target }), or the staged/unstaged workspace changes ({ staged: true }).
+ * Supports both open-code-review (OCR Native) and local AI CLI engines (Antigravity / Claude / Codex).
  */
-async function localReviewModal({ source, target, staged = false, onNext } = {}) {
+async function localReviewModal({ source, target, staged = false, commit = '', file = '', diffText = '', subject = '', files = [], onNext, initialEngine = '', initialMode = 'smart', existingJob = null } = {}) {
   closeOverlays('.menu')
   const prefs = store.get('aiReviewPrefs', { instructions: '' })
-  let agents = [
-    { id: 'claude', name: 'Claude Code', available: true },
-    { id: 'codex', name: 'Codex', available: true }
-  ]
-  let agent = 'claude'
-  let gen = 0
-  let busy = false
-  const what = staged ? t('staged changes') : `${source || state.status?.branch || t('this branch')} → ${target}`
-  const agentSel = h('select', { onChange: () => request('ai.settings', { agent: agentSel.value }).catch(() => {}) })
-  const fillAgents = () => {
-    clear(agentSel)
-    for (const a of agents) agentSel.append(h('option', { value: a.id, selected: a.id === agent, disabled: !a.available }, a.available ? a.name : t('{name} (not installed)', { name: a.name })))
+  const targetRepo = existingJob?.repo || state.repo
+  if (existingJob) {
+    source = existingJob.source || source
+    target = existingJob.target || target
+    staged = existingJob.kind === 'staged' || Boolean(existingJob.staged)
+    commit = existingJob.commit || commit
+    file = existingJob.file || file
+    subject = existingJob.subject || subject
+    if (!initialEngine && existingJob.engine) initialEngine = existingJob.engine
+    if (existingJob.mode) initialMode = existingJob.mode
   }
-  fillAgents()
-  request('ai.settings', {}, 20000)
-    .then((r) => ((agents = r.agents), (agent = r.agent), fillAgents()))
+  const isFile = Boolean(file)
+  const isCommit = Boolean(commit) && !isFile
+  const shortSha = commit ? commit.slice(0, 7) : ''
+  const isRemote = String(targetRepo || '').startsWith('ssh://')
+  let ocrInfo = _aiReviewPrefsCache?.ocr || { available: false, version: '', configured: false }
+  let savedCliAgent = existingJob?.agent || _aiReviewPrefsCache?.agent || 'agy'
+  let reviewMode = initialMode === 'deep' ? 'deep' : 'smart'
+  let resolvedEngine =
+    initialEngine === 'ocr-native' || initialEngine === 'ocr-agy' || initialEngine === 'builtin'
+      ? initialEngine
+      : ocrInfo.available && !isRemote
+        ? ocrInfo.configured
+          ? 'ocr-native'
+          : 'ocr-agy'
+        : 'builtin'
+  let activeJobId = existingJob?.id || ''
+  let busy = false
+  let chatBusy = Boolean(existingJob?.chatBusy)
+  let closed = false
+  let renderedJobKey = ''
+  const what = isFile
+    ? commit
+      ? `${basename(file)} @ ${shortSha}`
+      : basename(file)
+    : isCommit
+      ? t('commit {sha}', { sha: shortSha })
+      : staged
+        ? t('staged changes')
+        : `${source || state.status?.branch || t('this branch')} → ${target}`
+
+  const engineBadge = h('span', { class: 'gg-pill gg-rv-engine-pill' })
+  const paintEngineBadge = () => {
+    const label =
+      resolvedEngine === 'ocr-native'
+        ? `OCR ${ocrInfo.version || ''} (${t('Native')})`.trim()
+        : resolvedEngine === 'ocr-agy'
+          ? t('OCR Rules + Antigravity')
+          : savedCliAgent === 'agy'
+            ? 'Antigravity'
+            : savedCliAgent
+    engineBadge.textContent = label
+  }
+  paintEngineBadge()
+
+  const smartBtn = h('button', { type: 'button', class: reviewMode === 'smart' ? 'on' : '' }, icon('sparkle', 11), t('Smart Review (Fast)'))
+  const deepBtn = h('button', { type: 'button', class: reviewMode === 'deep' ? 'on' : '' }, icon('wand', 11), t('Deep Review'))
+  const modeSeg = h('div', { class: 'segmented gg-rv-mode-seg' }, smartBtn, deepBtn)
+  const setReviewMode = (nextMode) => {
+    if (reviewMode === nextMode) return
+    reviewMode = nextMode
+    smartBtn.classList.toggle('on', reviewMode === 'smart')
+    deepBtn.classList.toggle('on', reviewMode === 'deep')
+    if (!busy && has) generate({ force: true })
+  }
+  smartBtn.addEventListener('click', () => setReviewMode('smart'))
+  deepBtn.addEventListener('click', () => setReviewMode('deep'))
+
+  const settingsJumpBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn sm',
+      title: t('Configure AI review engine or OCR API key in Settings'),
+      onClick: () => {
+        close({ silentBg: true })
+        state.settingsCat = 'ai'
+        setTab('settings')
+      }
+    },
+    icon('settings', 12),
+    t('Settings')
+  )
+
+  const settingsReady = request('ai.settings', {}, 20000)
+    .then((r) => {
+      ocrInfo = r.ocr || ocrInfo
+      savedCliAgent = existingJob?.agent || r.agent || savedCliAgent
+      const savedEng = r.reviewEngine || 'auto'
+      if (initialEngine === 'ocr-native' && ocrInfo.available && !isRemote) resolvedEngine = 'ocr-native'
+      else if (initialEngine === 'ocr-agy' && ocrInfo.available && !isRemote) resolvedEngine = 'ocr-agy'
+      else if (initialEngine === 'builtin') resolvedEngine = 'builtin'
+      else if (ocrInfo.available && !isRemote && (savedEng === 'auto' || savedEng === 'ocr-native' || savedEng === 'ocr-agy')) {
+        resolvedEngine = savedEng === 'ocr-native' ? 'ocr-native' : savedEng === 'ocr-agy' ? 'ocr-agy' : ocrInfo.configured ? 'ocr-native' : 'ocr-agy'
+      } else {
+        resolvedEngine = 'builtin'
+      }
+      paintEngineBadge()
+    })
     .catch(() => {})
+
   const instructions = h('textarea', { rows: 2, placeholder: t('Optional, e.g. "Write in Chinese", "Focus on security", "Check edge cases"') })
-  instructions.value = prefs.instructions || ''
+  instructions.value = existingJob ? existingJob.instructions || '' : prefs.instructions || ''
   const focusChips = ggPromptChips(instructions, [
     [t('Bugs & edge cases'), 'Focus on bugs and edge cases'],
     [t('Security'), 'Focus on security vulnerabilities'],
@@ -8633,90 +9673,466 @@ async function localReviewModal({ source, target, staged = false, onNext } = {})
   const verdictEl = h('span', { class: 'pill' })
   let lastReviewMd = ''
   const copyMdBtn = h('button', { type: 'button', class: 'btn sm', disabled: true, title: t('Copy Markdown'), onClick: () => lastReviewMd && copy(lastReviewMd) }, icon('copy', 12), t('Copy'))
-  const genBtn = h('button', { type: 'button', class: 'btn sm ai-gen ai-review-btn', onClick: () => generate() })
-  // the next step: from a menu, create the merge request; from the merge request (or Commit) window, back to it
-  const nextBtn = h('button', { type: 'button', class: 'btn', disabled: true, onClick: () => (close(), onNext ? onNext() : mergeRequestDialog(target, source)) }, icon(staged ? 'commit' : 'pr', 13), staged ? t('Back to commit') : onNext ? t('Back to the merge request') : t('Create merge request'))
+  const sendChatBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn sm',
+      disabled: true,
+      title: t('Hand this review report over to the Antigravity main chat to edit code'),
+      onClick: () => {
+        if (!lastReviewMd) return
+        const prompt = t('Here is the AI code review report for {what} in repository `{repo}`. Please verify the findings and help fix the valid issues:\n\n{report}', {
+          what,
+          repo: targetRepo,
+          report: lastReviewMd
+        })
+        ggAiDispatch({ title: t('Fix review findings'), prompt })
+      }
+    },
+    icon('right', 12),
+    t('Hand off to Main Chat')
+  )
+  const genBtn = h('button', { type: 'button', class: 'btn sm ai-gen ai-review-btn', onClick: () => (busy ? stopRunning() : generate({ force: true })) })
+  const closeBtn = h('button', { type: 'button', class: 'btn', onClick: () => close() }, t('Close'))
+  const nextBtn =
+    !isCommit && !isFile
+      ? h(
+          'button',
+          { type: 'button', class: 'btn', disabled: true, onClick: () => (close(), onNext ? onNext() : mergeRequestDialog(target, source)) },
+          icon(staged ? 'commit' : 'pr', 13),
+          staged ? t('Back to commit') : onNext ? t('Back to the merge request') : t('Create merge request')
+        )
+      : null
+
+  // Native Antigravity side follow-up chat (isolated conversation via `agy --resume`, zero disturbance to main chat)
+  const chatList = h('div', { class: 'gg-rv-chat-list' })
+  const chatInput = h('input', {
+    type: 'text',
+    class: 'gg-rv-chat-in',
+    placeholder: t('Ask a follow-up in this isolated side chat (will not disturb main conversation)…')
+  })
+  const chatSendBtn = h('button', { type: 'button', class: 'btn sm primary' }, icon('sparkle', 11), t('Ask'))
+  const chatStatus = h('div', { class: 'gg-rv-chat-status dim' })
+  const chatQuickRow = h(
+    'div',
+    { class: 'gg-rv-chat-chips' },
+    ...[
+      [t('Explain root cause'), t('Please explain the root cause of the main issues found above in detail.')],
+      [t('Minimal fix patch'), t('Please provide minimal, copy-ready fix code snippets for each Must-fix issue.')],
+      [t('Check missed edge cases'), t('Are there any subtle concurrency, null-safety, or regression edge cases we missed?')]
+    ].map(([lbl, q]) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'gg-chip-btn',
+          onClick: () => submitFollowUp(q)
+        },
+        lbl
+      )
+    )
+  )
+  const chatForm = h('form', { class: 'gg-rv-chat-form' }, chatInput, chatSendBtn)
+  const chatBox = h(
+    'div',
+    { class: 'gg-rv-chat', style: { display: 'none' } },
+    h(
+      'div',
+      { class: 'gg-rv-chat-head' },
+      h('span', { class: 'gg-rv-chat-title' }, icon('sparkle', 12), t('Side Follow-up Chat')),
+      h('span', { class: 'gg-pill' }, t('Isolated Antigravity session · Main chat untouched'))
+    ),
+    chatQuickRow,
+    chatList,
+    chatStatus,
+    chatForm
+  )
+
+  const renderChatMessages = (msgs = []) => {
+    clear(chatList)
+    if (!msgs.length) return
+    for (const m of msgs) {
+      chatList.append(
+        h(
+          'div',
+          { class: `gg-rv-msg ${m.role === 'user' ? 'is-user' : m.error ? 'is-err' : 'is-ai'}` },
+          h('div', { class: 'gg-rv-msg-who' }, m.role === 'user' ? t('You') : m.agent || 'Antigravity'),
+          h('div', { class: 'gg-rv-msg-body' }, m.role === 'user' ? m.text : reviewBody(m.text || ''))
+        )
+      )
+    }
+    chatList.scrollTop = chatList.scrollHeight
+  }
+
+  const setChatBusy = (on) => {
+    chatBusy = on
+    chatInput.disabled = on
+    chatSendBtn.disabled = on
+    chatQuickRow.querySelectorAll('button').forEach((b) => (b.disabled = on))
+    if (on) {
+      append(clear(chatStatus), [h('span', { class: 'ai-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), ' ', t('Antigravity side session is replying…')])
+    } else {
+      clear(chatStatus)
+    }
+  }
+
+  async function submitFollowUp(rawText) {
+    const q = String(rawText ?? chatInput.value).trim()
+    if (!q || !activeJobId || chatBusy || busy) return
+    chatInput.value = ''
+    // Optimistically show user message right away
+    chatList.append(
+      h('div', { class: 'gg-rv-msg is-user' }, h('div', { class: 'gg-rv-msg-who' }, t('You')), h('div', { class: 'gg-rv-msg-body' }, q))
+    )
+    chatList.scrollTop = chatList.scrollHeight
+    setChatBusy(true)
+    try {
+      const updated = await request('ai.reviewJob.ask', { id: activeJobId, question: q }, 150000)
+      if (closed) return
+      if (updated?.messages) renderChatMessages(updated.messages)
+    } catch (e) {
+      if (closed) return
+      chatList.append(
+        h('div', { class: 'gg-rv-msg is-err' }, h('div', { class: 'gg-rv-msg-who' }, 'Antigravity'), h('div', { class: 'gg-rv-msg-body' }, e.message))
+      )
+      chatList.scrollTop = chatList.scrollHeight
+    } finally {
+      if (!closed) setChatBusy(false)
+    }
+  }
+  chatForm.addEventListener('submit', (e) => {
+    e.preventDefault()
+    submitFollowUp()
+  })
+  chatSendBtn.addEventListener('click', () => submitFollowUp())
+
   let has = false
   let stopTick = () => {}
-  const sync = (on, text, verdict) => {
+  const selectedLabel = () =>
+    resolvedEngine === 'ocr-native'
+      ? 'open-code-review'
+      : resolvedEngine === 'ocr-agy'
+        ? t('OCR Rules + Antigravity')
+        : savedCliAgent === 'agy'
+          ? 'Antigravity'
+          : savedCliAgent
+
+  const startLiveTicker = (who, startedAt) => {
+    stopTick()
+    const base = startedAt || Date.now()
+    const paint = () => {
+      const s = Math.max(0, Math.floor((Date.now() - base) / 1000))
+      const msg = s < 4 ? t('{name} is reading {what}', { name: who, what }) : s < 14 ? t('{name} is thinking', { name: who }) : s < 35 ? t('{name} is writing', { name: who }) : t('{name} is still working (large changes take longer)', { name: who })
+      append(clear(status), [
+        h('span', { class: 'ai-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+        h('span', { class: 'ai-stage' }, msg, ' …'),
+        h('span', { class: 'dim mono ai-secs' }, t('{n}s', { n: s }))
+      ])
+    }
+    paint()
+    const iv = setInterval(paint, 1000)
+    stopTick = () => clearInterval(iv)
+  }
+
+  const sync = (on, text, verdict, startedAt) => {
     busy = on
     stopTick()
-    if (on) stopTick = aiTicker(status, agents.find((a) => a.id === agentSel.value)?.name || 'AI', what)
+    if (on) startLiveTicker(selectedLabel(), startedAt)
     else append(clear(status), [text || ''])
     append(clear(genBtn), [on ? [icon('x', 13), t('Stop')] : [icon(has ? 'refresh' : 'sparkle', 13), has ? t('Review again') : t('Start review')]])
     genBtn.className = `btn sm ai-gen ${on ? 'stop' : 'ai-review-btn'}`
+    closeBtn.textContent = on ? t('Run in background') : t('Close')
+    closeBtn.title = on ? t('Close modal while AI review continues in the background') : ''
     copyMdBtn.disabled = on || !lastReviewMd
-    nextBtn.disabled = on || !has
-    nextBtn.classList.toggle('primary', !on && has && verdict !== 'fix')
+    sendChatBtn.disabled = on || !lastReviewMd
+    chatBox.style.display = !on && has ? '' : 'none'
+    if (nextBtn) {
+      nextBtn.disabled = on || !has
+      nextBtn.classList.toggle('primary', !on && has && verdict !== 'fix')
+    }
     if (verdict) {
       verdictEl.className = `pill local-verdict v-${verdict}`
       verdictEl.textContent = { ready: t('Ready for review'), fix: t('Fix first'), notes: t('OK, with notes') }[verdict]
+    } else if (on) {
+      verdictEl.className = 'pill'
+      verdictEl.textContent = ''
     }
   }
-  async function generate() {
-    if (busy) {
-      gen++
-      return sync(false, t('Stopped.'))
+
+  const renderJobResult = (job) => {
+    if (!job || closed) return
+    if (job.mode === 'deep' || job.mode === 'smart') {
+      reviewMode = job.mode
+      smartBtn.classList.toggle('on', reviewMode === 'smart')
+      deepBtn.classList.toggle('on', reviewMode === 'deep')
     }
-    const my = ++gen
-    store.set('aiReviewPrefs', { instructions: instructions.value })
-    const name = agents.find((a) => a.id === agentSel.value)?.name || 'AI'
-    sync(true, t('{name} is reading {what}…', { name, what }))
-    out.classList.add('generating')
-    const started = Date.now()
+    if (job.engine) {
+      resolvedEngine = job.engine
+      paintEngineBadge()
+    }
+    const key = `${job.id}:${job.status}:${job.finishedAt || 0}:${job.messages?.length || 0}`
+    if (key === renderedJobKey) return
+    renderedJobKey = key
+    if (job.status === 'running') {
+      out.classList.add('generating')
+      sync(true, '', '', job.startedAt)
+      return
+    }
+    out.classList.remove('generating')
+    if (job.status === 'canceled') {
+      sync(false, t('Stopped.'))
+      return
+    }
+    if (job.status === 'error') {
+      sync(false, '')
+      const msg = job.error || t('AI review failed')
+      if (job.engine === 'ocr-native' && (job.errorCode === 'ocr_needs_config' || isOcrConfigErrorMsg(msg))) {
+        clear(out).append(
+          h(
+            'div',
+            { class: 'gg-ocr-setup-card' },
+            h('div', { class: 'gg-ocr-setup-title' }, icon('alert', 14), t('OCR Native mode needs an LLM provider')),
+            h('div', { class: 'dim gg-ocr-setup-desc' }, msg),
+            h(
+              'div',
+              { class: 'row', style: { gap: '8px', flexWrap: 'wrap', marginTop: '10px' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm primary',
+                  onClick: () => {
+                    resolvedEngine = 'ocr-agy'
+                    paintEngineBadge()
+                    generate({ force: true })
+                  }
+                },
+                icon('sparkle', 12),
+                t('Use OCR Rules + Antigravity (in-panel · no API key)')
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm',
+                  onClick: () => {
+                    close({ silentBg: true })
+                    state.settingsCat = 'ai'
+                    setTab('settings')
+                  }
+                },
+                icon('lock', 12),
+                t('Configure OCR API Key in Settings')
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm',
+                  onClick: () => {
+                    copy('ocr config provider')
+                    toast(t('Copied: ocr config provider'), 'ok', 2200)
+                  }
+                },
+                icon('copy', 12),
+                'ocr config provider'
+              )
+            )
+          )
+        )
+        clear(status)
+      } else {
+        clear(status).append(h('span', { class: 'ai-error' }, icon('alert', 12), msg))
+      }
+      return
+    }
+    const r = job.result || {}
+    has = true
+    lastReviewMd = r.review || ''
+    if (r.engine === 'ocr-native' && Array.isArray(r.findings) && r.findings.length > 0) {
+      clear(out).append(
+        renderOcrFindingsView(r, {
+          commit,
+          subject,
+          onOpenFile: (f) => {
+            if (commit && f.file) {
+              showDiff(
+                `${basename(f.file)} @ ${shortSha}`,
+                () => call('commitFileDiff', { hash: commit, file: f.file }),
+                [],
+                undefined,
+                { old: `${commit}^`, new: commit },
+                { filePath: f.file, commit, subject }
+              )
+            } else if (f.file) {
+              request('file.open', { repo: targetRepo, file: f.file, line: f.line || 1 }).catch((e) => toast(e.message, 'error'))
+            }
+          }
+        })
+      )
+    } else {
+      clear(out).append(reviewBody(r.review || ''))
+    }
+    const leftFiles = r.left?.length ? r.left.slice(0, 5).join(', ') + (r.left.length > 5 ? '…' : '') : ''
+    const note = r.left?.length ? ' ' + (r.left.length > 1 ? t('{n} big files were left out: {files}.', { n: r.left.length, files: leftFiles }) : t('{n} big file was left out: {files}.', { n: r.left.length, files: leftFiles })) : ''
+    const secs = ((job.elapsedMs || 0) / 1000).toFixed(1)
+    const reviewerName = r.agent || job.agentLabel || selectedLabel()
+    sync(false, (r.files === 1 ? t('Reviewed {n} file with {name} in {secs}s.', { n: r.files, name: reviewerName, secs }) : t('Reviewed {n} files with {name} in {secs}s.', { n: r.files || 0, name: reviewerName, secs })) + note + ' ' + t('Click a file:line to open it.'), r.verdict)
+    renderChatMessages(job.messages || [])
+  }
+
+  const onJobsUpdated = async (list) => {
+    if (closed || !activeJobId) return
+    const brief = list.find((j) => j.id === activeJobId)
+    if (!brief) return
+    if (brief.status !== 'running') {
+      const full = await request('ai.reviewJob.get', { id: activeJobId, markSeen: true }, 10000).catch(() => null)
+      if (full && !closed) renderJobResult(full)
+    }
+  }
+  _reviewJobListeners.add(onJobsUpdated)
+
+  async function stopRunning() {
+    if (!activeJobId) return sync(false, t('Stopped.'))
     try {
-      const r = await request('ai.reviewLocal', { repo: state.repo, source, target, staged, agent: agentSel.value, instructions: instructions.value }, 178000)
-      if (my !== gen) return
-      has = true
-      lastReviewMd = r.review || ''
-      clear(out).append(reviewBody(r.review))
-      const leftFiles = r.left?.length ? r.left.slice(0, 5).join(', ') + (r.left.length > 5 ? '…' : '') : ''
-      const note = r.left?.length ? ' ' + (r.left.length > 1 ? t('{n} big files were left out: {files}.', { n: r.left.length, files: leftFiles }) : t('{n} big file was left out: {files}.', { n: r.left.length, files: leftFiles })) : ''
-      const secs = ((Date.now() - started) / 1000).toFixed(1)
-      sync(false, (r.files === 1 ? t('Reviewed {n} file with {name} in {secs}s.', { n: r.files, name, secs }) : t('Reviewed {n} files with {name} in {secs}s.', { n: r.files, name, secs })) + note + ' ' + t('Click a file:line to open it.'), r.verdict)
+      await request('ai.reviewJob.cancel', { id: activeJobId }, 8000)
+    } catch {}
+    out.classList.remove('generating')
+    sync(false, t('Stopped.'))
+    syncReviewJobs({ silent: true })
+  }
+
+  async function generate({ force = false } = {}) {
+    await settingsReady
+    if (closed) return
+    store.set('aiReviewPrefs', { instructions: instructions.value })
+    const chosenEffort = reviewMode === 'deep' ? 'high' : 'low'
+    const chosenAgent = resolvedEngine === 'ocr-native' ? undefined : savedCliAgent
+    out.classList.add('generating')
+    sync(true, '', '', Date.now())
+    try {
+      const job = await request(
+        'ai.reviewJob.start',
+        {
+          repo: targetRepo,
+          source,
+          target,
+          staged,
+          commit: commit || undefined,
+          hash: commit || undefined,
+          file: file || undefined,
+          subject: subject || undefined,
+          filesCount: files.length || existingJob?.filesCount || 0,
+          diffText: diffText || undefined,
+          engine: resolvedEngine,
+          mode: reviewMode,
+          effort: chosenEffort,
+          agent: chosenAgent,
+          instructions: instructions.value,
+          force
+        },
+        15000
+      )
+      if (closed) return
+      activeJobId = job.id
+      _openReviewModalJobId = job.id
+      state.reviewJobs = [job, ...(state.reviewJobs || []).filter((x) => x.id !== job.id)]
+      _reviewJobLastStatus.set(job.id, job.status)
+      renderBanner()
+      renderedJobKey = ''
+      renderJobResult(job)
+      syncReviewJobs({ silent: true })
     } catch (e) {
-      if (my !== gen) return
+      if (closed) return
+      out.classList.remove('generating')
       sync(false, '')
       clear(status).append(h('span', { class: 'ai-error' }, icon('alert', 12), e.message))
-    } finally {
-      out.classList.remove('generating')
     }
   }
-  const close = () => {
-    gen++
+
+  const close = ({ silentBg = false } = {}) => {
+    if (closed) return
+    closed = true
     stopTick()
+    _reviewJobListeners.delete(onJobsUpdated)
+    if (_openReviewModalJobId === activeJobId) _openReviewModalJobId = null
     overlay.remove()
     document.removeEventListener('keydown', onKey)
+    if (busy && !silentBg) {
+      toast(t('AI review continues in background: {what}', { what }), 'ok', 3200)
+      syncReviewJobs({ silent: true })
+    }
   }
-  const onKey = (e) => e.key === 'Escape' && !busy && isTopOverlay(overlay) && close()
-  const scopeBanner = staged
-    ? h('div', { class: 'gg-scope-strip' }, h('span', { class: 'gg-pill gg-pill-ember' }, icon('commit', 11), t('Local pre-commit review')), h('span', { class: 'gg-pill' }, t('Nothing is posted')))
-    : h('div', { class: 'gg-scope-strip' }, h('span', { class: 'gg-pill gg-pill-ember' }, icon('branch', 11), source || state.status?.branch), icon('right', 12), h('span', { class: 'gg-pill' }, icon('branch', 11), target), h('span', { class: 'grow' }), h('span', { class: 'gg-pill' }, t('Nothing is posted')))
+  const onKey = (e) => e.key === 'Escape' && isTopOverlay(overlay) && close()
+  const filesCountShown = files.length || existingJob?.filesCount || 0
+  const scopeBanner = isFile
+    ? h(
+        'div',
+        { class: 'gg-scope-strip' },
+        h('span', { class: 'gg-pill gg-pill-ember mono ellipsis', title: file }, icon('file', 11), file),
+        commit && h('span', { class: 'gg-pill mono' }, icon('commit', 11), shortSha),
+        h('span', { class: 'grow' }),
+        h('span', { class: 'gg-pill' }, t('Nothing is posted'))
+      )
+    : isCommit
+      ? h(
+          'div',
+          { class: 'gg-scope-strip' },
+          h('span', { class: 'gg-pill gg-pill-ember mono' }, icon('commit', 11), shortSha),
+          subject && h('span', { class: 'ellipsis dim', title: subject }, subject),
+          h('span', { class: 'grow' }),
+          filesCountShown > 0 && h('span', { class: 'gg-pill' }, t('{n} files', { n: filesCountShown }))
+        )
+      : staged
+        ? h('div', { class: 'gg-scope-strip' }, h('span', { class: 'gg-pill gg-pill-ember' }, icon('commit', 11), t('Local pre-commit review')), h('span', { class: 'gg-pill' }, t('Nothing is posted')))
+        : h('div', { class: 'gg-scope-strip' }, h('span', { class: 'gg-pill gg-pill-ember' }, icon('branch', 11), source || state.status?.branch), icon('right', 12), h('span', { class: 'gg-pill' }, icon('branch', 11), target), h('span', { class: 'grow' }), h('span', { class: 'gg-pill' }, t('Nothing is posted')))
   const { box } = ggModalFrame({
-    title: staged ? t('Review your changes with AI') : t('Review with AI before the merge request'),
-    subtitle: staged ? t('Before you commit: the staged changes, or every change when nothing is staged') : t('{source} → {target}: the changes the merge request will show', { source: source || state.status?.branch, target }),
+    title: isFile
+      ? t('AI Review File {file}', { file: basename(file) })
+      : isCommit
+        ? t('AI Review Commit {sha}', { sha: shortSha })
+        : staged
+          ? t('Review your changes with AI')
+          : t('Review with AI before the merge request'),
+    subtitle: isFile
+      ? commit
+        ? t('Review `{file}` in commit {sha} locally with open-code-review or your AI CLI', { file, sha: shortSha })
+        : t('Review `{file}` locally with open-code-review or your AI CLI', { file })
+      : isCommit
+        ? t('Review all changed files in this commit locally with open-code-review or your AI CLI')
+        : staged
+          ? t('Before you commit: the staged changes, or every change when nothing is staged')
+          : t('{source} → {target}: the changes the merge request will show', { source: source || state.status?.branch, target }),
     badgeIcon: 'sparkle',
     size: 'lg',
     extraClass: 'ai-dialog local-review-dialog gg-ai-modal',
-    onClose: () => !busy && close(),
+    onClose: () => close(),
     body: [
       scopeBanner,
-      h('div', { class: 'ai-row gg-ai-grid' }, h('div', { class: 'field grow' }, h('label', null, t('Agent')), agentSel)),
+      h('div', { class: 'gg-rv-mode-bar' }, modeSeg, h('span', { class: 'grow' }), engineBadge, settingsJumpBtn),
       h('div', { class: 'field' }, h('div', { class: 'gg-field-head' }, h('label', null, t('Instructions')), focusChips), instructions),
-      h('div', { class: 'field gg-ai-out-field' }, h('div', { class: 'ai-msg-head' }, h('label', { class: 'row' }, t('Review'), verdictEl), h('div', { class: 'row', style: { gap: '6px' } }, copyMdBtn, genBtn)), out),
-      status
+      h('div', { class: 'field gg-ai-out-field' }, h('div', { class: 'ai-msg-head' }, h('label', { class: 'row' }, t('Review'), verdictEl), h('div', { class: 'row', style: { gap: '6px' } }, sendChatBtn, copyMdBtn, genBtn)), out),
+      status,
+      chatBox
     ],
     foot: [
-      h('span', { class: 'grow dim local-review-note', title: t('Runs on this machine with your AI CLI. Nothing is posted to GitHub or GitLab.') }, t('Nothing is posted')),
-      h('button', { type: 'button', class: 'btn', onClick: () => !busy && close() }, t('Close')),
+      h('span', { class: 'grow dim local-review-note', title: t('Runs in the background on this machine. Closing this window will not interrupt the review.') }, t('Background capable · Nothing is posted')),
+      closeBtn,
       nextBtn
-    ]
+    ].filter(Boolean)
   })
-  const overlay = h('div', { class: 'overlay', onMousedown: (e) => e.target === overlay && !busy && close() }, box)
+  const overlay = h('div', { class: 'overlay', onMousedown: (e) => e.target === overlay && close() }, box)
   mountOverlay(overlay, close)
   document.addEventListener('keydown', onKey)
-  sync(false, '')
-  generate() // start at once: opening it is asking for it
+  if (existingJob) {
+    _openReviewModalJobId = existingJob.id
+    renderJobResult(existingJob)
+    if (existingJob.status === 'running') syncReviewJobs({ silent: true })
+  } else {
+    sync(false, '')
+    generate({ force: false })
+  }
 }
 
 /* =========================================================================
