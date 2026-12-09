@@ -1978,5 +1978,7 @@
   "Clear search": "清除搜索",
   "Select or search a model…": "选择或搜索模型…",
   "Use custom model: {model}": "使用自定义模型：{model}",
-  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "暂无模型 — 在上方输入模型名按回车，或点「拉取模型」。"
+  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "暂无模型 — 在上方输入模型名按回车，或点「拉取模型」。",
+  "Optional, e.g. \"Write in Chinese\", \"Focus on security\", \"Check edge cases\"": "可选，例如：「用中文输出」「重点关注安全与并发」「检查边界条件」",
+  "Choose review mode and optional instructions, then click \"Start review\".": "可先选择审阅模式并填写补充说明，然后点击「开始审查」（或按 ⌘/Ctrl + Enter）。"
 }

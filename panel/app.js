@@ -10027,6 +10027,12 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
 
   const instructions = h('textarea', { rows: 2, placeholder: t('Optional, e.g. "Write in Chinese", "Focus on security", "Check edge cases"') })
   instructions.value = existingJob ? existingJob.instructions || '' : prefs.instructions || ''
+  instructions.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !busy) {
+      e.preventDefault()
+      generate({ force: true })
+    }
+  })
   const focusChips = ggPromptChips(instructions, [
     [t('Bugs & edge cases'), 'Focus on bugs and edge cases'],
     [t('Security'), 'Focus on security vulnerabilities'],
@@ -10495,8 +10501,7 @@ async function localReviewModal({ source, target, staged = false, commit = '', f
     renderJobResult(existingJob)
     if (existingJob.status === 'running') syncReviewJobs({ silent: true })
   } else {
-    sync(false, '')
-    generate({ force: false })
+    sync(false, t('Choose review mode and optional instructions, then click "Start review".'))
   }
 }
 

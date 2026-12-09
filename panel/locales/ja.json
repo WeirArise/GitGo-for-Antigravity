@@ -1978,5 +1978,7 @@
   "Clear search": "検索をクリア",
   "Select or search a model…": "モデルを選択または検索…",
   "Use custom model: {model}": "カスタムモデルを使用: {model}",
-  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "モデルがありません — 上に入力して Enter、または「モデル取得」を押してください。"
+  "No models yet — type a model ID above and press Enter, or click \"Fetch models\".": "モデルがありません — 上に入力して Enter、または「モデル取得」を押してください。",
+  "Optional, e.g. \"Write in Chinese\", \"Focus on security\", \"Check edge cases\"": "任意。例: 「日本語で出力」「セキュリティを重視」「境界条件を確認」",
+  "Choose review mode and optional instructions, then click \"Start review\".": "レビューモードと任意の指示を選んで「レビューを開始」（または ⌘/Ctrl + Enter）を押してください。"
 }
