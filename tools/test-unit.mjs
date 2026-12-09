@@ -499,7 +499,13 @@ test('review-jobs: async background execution, deduplication, AbortSignal cancel
   assert.equal(aborted2, true)
   assert.equal(aborted1, false)
 
-  // 3. Dismiss all finished jobs clears list
+  // 3. Explain target key is isolated from commit review key for the same commit
+  const explainKey = makeReviewTargetKey({ repo: '/r', kind: 'explain', commit: 'abc1234' })
+  const commitKey = makeReviewTargetKey({ repo: '/r', kind: 'commit', commit: 'abc1234' })
+  assert.notEqual(explainKey, commitKey)
+  assert.equal(explainKey, '/r::explain::abc1234')
+
+  // 4. Dismiss all finished jobs clears list
   const cleared = mgr.dismiss('', { all: true })
   assert.equal(cleared.removed, 2)
   assert.equal(mgr.list().length, 0)

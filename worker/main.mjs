@@ -4173,7 +4173,8 @@ async function commitCheck(repo) {
 }
 
 /** AI explains a commit or a pull/merge request in plain words: what changed, why, what to watch. */
-async function aiExplain(input, agent) {
+async function aiExplain(input, agent, { signal } = {}) {
+  if (signal?.aborted) throwCanceled()
   let title = ''
   let diff = ''
   if (input.item) {
@@ -4185,6 +4186,7 @@ async function aiExplain(input, agent) {
     const hash = req(input.hash, 'hash')
     diff = await git(repo, ['show', '--no-color', '--stat', '--patch', '-U2', '--format=%s%n%n%b', hash])
   }
+  if (signal?.aborted) throwCanceled()
   if (!diff.trim()) throw new GitError('Nothing to explain')
   const zh = await uiLangIsZh()
   const prompt = [
@@ -4198,7 +4200,7 @@ async function aiExplain(input, agent) {
   ]
     .filter(Boolean)
     .join('\n')
-  return runAiPrompt(agent, prompt, { cwd: os.tmpdir(), timeout: 110_000, effort: 'low' })
+  return runAiPrompt(agent, prompt, { cwd: os.tmpdir(), timeout: 140_000, effort: 'low', signal })
 }
 
 async function aiReview(input, agent) {
@@ -5853,8 +5855,36 @@ Click to open Git Control`
     return readOcrConfigSafe({ env: BASE_ENV })
   })
   orca.panels.handle('ai.reviewJob.start', async (input = {}) => {
-    const repo = req(input.repo, 'repo')
     const chosenAgent = AI[input.agent] ? input.agent : await agentSetting()
+    if (input.kind === 'explain') {
+      const item = input.item ? { ...input.item, ci: undefined } : null
+      const repo = item ? String(item.repo || input.repo || '') : req(input.repo, 'repo')
+      const commit = String(input.commit || input.hash || '')
+      const itemKey = item ? `${item.host || ''}:${item.project || ''}:${item.iid ?? item.number ?? ''}` : ''
+      const label = input.label || (item ? String(item.ref || `#${item.iid ?? item.number ?? ''}`) : commit.slice(0, 7))
+      return reviewJobs.start(
+        {
+          repo,
+          kind: 'explain',
+          label,
+          commit,
+          subject: String(input.subject || item?.title || ''),
+          itemKey,
+          item,
+          engine: 'explain',
+          mode: 'smart',
+          agent: chosenAgent,
+          agentLabel: AI[chosenAgent]?.name || 'Antigravity',
+          effort: 'low'
+        },
+        async (signal) => {
+          const r = await aiExplain(item ? { item } : { repo, hash: commit }, chosenAgent, { signal })
+          return { text: r.text, review: r.text, agent: r.agent, conversationId: r.conversationId || '' }
+        },
+        { force: Boolean(input.force) }
+      )
+    }
+    const repo = req(input.repo, 'repo')
     const kind = input.file ? 'file' : input.commit || input.hash ? 'commit' : input.staged ? 'staged' : 'range'
     const commit = input.commit || input.hash || ''
     const label =

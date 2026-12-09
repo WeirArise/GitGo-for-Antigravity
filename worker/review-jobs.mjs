@@ -14,8 +14,9 @@
 const DEFAULT_MAX_JOBS = 20
 const DEFAULT_TTL_MS = 30 * 60_000
 
-export function makeReviewTargetKey({ repo = '', kind = 'commit', commit = '', file = '', source = '', target = '', staged = false } = {}) {
+export function makeReviewTargetKey({ repo = '', kind = 'commit', commit = '', file = '', source = '', target = '', staged = false, itemKey = '' } = {}) {
   const r = String(repo || '').trim()
+  if (kind === 'explain') return `${r}::explain::${String(itemKey || commit || '')}`
   if (kind === 'file' || file) return `${r}::file::${String(commit || '')}::${String(file || '')}`
   if (kind === 'commit' || commit) return `${r}::commit::${String(commit || '')}`
   if (kind === 'staged' || staged) return `${r}::staged`
@@ -41,6 +42,8 @@ export function createReviewJobManager({ maxJobs = DEFAULT_MAX_JOBS, ttlMs = DEF
       commit: job.commit || '',
       file: job.file || '',
       subject: job.subject || '',
+      itemKey: job.itemKey || '',
+      item: job.item || null,
       filesCount: job.filesCount || 0,
       source: job.source || '',
       target: job.target || '',
@@ -110,6 +113,8 @@ export function createReviewJobManager({ maxJobs = DEFAULT_MAX_JOBS, ttlMs = DEF
       commit: String(meta.commit || ''),
       file: String(meta.file || ''),
       subject: String(meta.subject || ''),
+      itemKey: String(meta.itemKey || ''),
+      item: meta.item || null,
       filesCount: Number(meta.filesCount || 0) || 0,
       source: String(meta.source || ''),
       target: String(meta.target || ''),

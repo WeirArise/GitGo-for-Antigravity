@@ -1984,5 +1984,16 @@
   "Report Follow-up": "レポート追加質問",
   "{agent} · In-dialog follow-up": "{agent} · ダイアログ内追問（メイン会話に影響なし）",
   "Ask a follow-up about this report (stays in this dialog)…": "このレポートについて追問（このダイアログ内のみ）…",
-  "{agent} is replying…": "{agent} が応答中…"
+  "{agent} is replying…": "{agent} が応答中…",
+  "AI explanation ready: {label}": "AI 説明が完了しました: {label}",
+  "View explanation": "説明を見る",
+  "AI explanation failed: {label}": "AI 説明に失敗しました: {label}",
+  "Explaining {label} · {s}s": "説明中 {label} · {s}秒",
+  "Explanation ready: {label}": "説明完了: {label}",
+  "AI tasks ({n})": "AI タスク ({n})",
+  "AI results ready ({n})": "AI 結果あり ({n})",
+  "AI explanation continues in background: {label}": "AI 説明はバックグラウンドで続行します: {label}",
+  "Close this sheet and keep explaining in the background": "このウィンドウを閉じてバックグラウンドで続行",
+  "Closing this window will keep the explanation running in the background; click the bottom status bar to view when ready.": "このウィンドウを閉じてもバックグラウンドで処理が続きます。完了後に下部バーから確認できます。",
+  "AI explanation failed": "AI 説明に失敗しました"
 }

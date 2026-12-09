@@ -2982,8 +2982,9 @@ const _reviewJobListeners = new Set()
 const _reviewJobLastStatus = new Map()
 state.reviewJobs = []
 
-function makeClientReviewTargetKey({ repo = state.repo, kind = '', commit = '', file = '', source = '', target = '', staged = false } = {}) {
+function makeClientReviewTargetKey({ repo = state.repo, kind = '', commit = '', file = '', source = '', target = '', staged = false, itemKey = '' } = {}) {
   const r = String(repo || '').trim()
+  if (kind === 'explain') return `${r}::explain::${String(itemKey || commit || '')}`
   if (kind === 'file' || file) return `${r}::file::${String(commit || '')}::${String(file || '')}`
   if (kind === 'commit' || commit) return `${r}::commit::${String(commit || '')}`
   if (kind === 'staged' || staged) return `${r}::staged`
@@ -3010,13 +3011,14 @@ async function syncReviewJobs({ silent = false } = {}) {
       for (const j of list) {
         _reviewJobLastStatus.set(j.id, j.status)
         if (!silent && prevMap.get(j.id) === 'running' && j.status !== 'running' && _openReviewModalJobId !== j.id) {
+          const isExp = j.kind === 'explain'
           if (j.status === 'done') {
-            toast(t('AI review completed: {label}', { label: j.label }), 'ok', 7500, {
-              label: t('View report'),
+            toast(isExp ? t('AI explanation ready: {label}', { label: j.label }) : t('AI review completed: {label}', { label: j.label }), 'ok', 7500, {
+              label: isExp ? t('View explanation') : t('View report'),
               run: () => reopenReviewJob(j.id)
             })
           } else if (j.status === 'error') {
-            toast(t('AI review failed: {label}', { label: j.label }), 'error', 6500, {
+            toast(isExp ? t('AI explanation failed: {label}', { label: j.label }) : t('AI review failed: {label}', { label: j.label }), 'error', 6500, {
               label: t('View details'),
               run: () => reopenReviewJob(j.id)
             })
@@ -3053,7 +3055,11 @@ async function reopenReviewJob(jobId) {
     const idx = state.reviewJobs.findIndex((x) => x.id === full.id)
     if (idx >= 0) state.reviewJobs[idx] = { ...state.reviewJobs[idx], seen: full.seen, status: full.status, verdict: full.verdict }
     renderBanner()
-    localReviewModal({ existingJob: full })
+    if (full.kind === 'explain') {
+      explainSheet({ existingJob: full })
+    } else {
+      localReviewModal({ existingJob: full })
+    }
   } catch (e) {
     toast(e.message, 'error')
   }
@@ -3074,7 +3080,7 @@ function openReviewJobsMenu(anchor) {
   const items = [
     { header: t('Background AI reviews ({n})', { n: jobs.length }) },
     ...jobs.slice(0, 12).map((j) => ({
-      label: j.label,
+      label: j.kind === 'explain' ? `${t('Explain')} · ${j.label}` : j.label,
       hint: statusTag(j),
       icon: j.status === 'running' ? 'refresh' : j.status === 'done' ? 'check' : j.status === 'error' ? 'alert' : 'x',
       onClick: () => reopenReviewJob(j.id)
@@ -3667,13 +3673,17 @@ function renderBanner() {
     const modeCls = runningJobs.length ? 'is-running' : unseenDoneJobs.length ? 'is-done' : 'is-idle'
     const pillText = runningJobs.length
       ? runningJobs.length === 1
-        ? t('Reviewing {label} · {s}s', { label: runningJobs[0].label, s: Math.max(1, Math.round((runningJobs[0].elapsedMs || 0) / 1000)) })
-        : t('Reviewing ({n})', { n: runningJobs.length })
+        ? runningJobs[0].kind === 'explain'
+          ? t('Explaining {label} · {s}s', { label: runningJobs[0].label, s: Math.max(1, Math.round((runningJobs[0].elapsedMs || 0) / 1000)) })
+          : t('Reviewing {label} · {s}s', { label: runningJobs[0].label, s: Math.max(1, Math.round((runningJobs[0].elapsedMs || 0) / 1000)) })
+        : t('AI tasks ({n})', { n: runningJobs.length })
       : unseenDoneJobs.length
         ? unseenDoneJobs.length === 1
-          ? t('Review ready: {label}', { label: unseenDoneJobs[0].label })
-          : t('Reviews ready ({n})', { n: unseenDoneJobs.length })
-        : t('Reviews ({n})', { n: allJobs.length })
+          ? unseenDoneJobs[0].kind === 'explain'
+            ? t('Explanation ready: {label}', { label: unseenDoneJobs[0].label })
+            : t('Review ready: {label}', { label: unseenDoneJobs[0].label })
+          : t('AI results ready ({n})', { n: unseenDoneJobs.length })
+        : t('AI tasks ({n})', { n: allJobs.length })
     jobsPill = h(
       'button',
       {
@@ -4382,11 +4392,12 @@ function openSheet(title, body, actions = [], opts = {}) {
     h('div', { class: 'sheet-body' }, body)
   )
   document.querySelectorAll('.sheet').forEach((x) => x.remove())
-  state.sheets.push({ el })
+  state.sheets.push({ el, onClose: opts.onClose })
   placeSheet(el)
 }
 function closeSheet() {
   const gone = state.sheets.pop()
+  gone?.onClose?.()
   gone?.el.remove()
   if (gone?.dock) {
     state.history.open = null
@@ -8871,19 +8882,59 @@ async function preCommitCheck() {
   })
 }
 
-/* ---------- 2. AI explains a commit or a merge request ---------- */
-async function explainSheet(target) {
-  const what = target.item ? `${mrRef(target.item)} · ${target.item.title}` : `${target.hash.slice(0, 7)}${target.subject ? ` · ${target.subject}` : ''}`
+/* ---------- 2. AI explains a commit or a merge request (background-capable via Worker reviewJobs) ---------- */
+async function explainSheet(target = {}) {
+  const existingInit = target.existingJob || null
+  const item = existingInit ? existingInit.item || null : target.item ? { ...target.item, ci: undefined } : null
+  const hash = existingInit ? existingInit.commit || '' : target.hash || ''
+  const subject = existingInit ? existingInit.subject || '' : target.subject || item?.title || ''
+  const targetRepo = existingInit?.repo || item?.repo || state.repo || ''
+  const itemKey = existingInit?.itemKey || (item ? `${item.host || ''}:${item.project || ''}:${item.iid ?? item.number ?? ''}` : '')
+  const shortLabel = existingInit?.label || (item ? `${mrRef(item)}` : hash.slice(0, 7))
+  const what = item ? `${mrRef(item)} · ${item.title || subject}` : `${hash.slice(0, 7)}${subject ? ` · ${subject}` : ''}`
+
+  // Deduplicate: attach to existing running/finished explain job for the same commit/MR if present
+  let existingJob = existingInit
+  if (!existingJob) {
+    const found = findExistingReviewJob({ repo: targetRepo, kind: 'explain', commit: hash, itemKey })
+    if (found) {
+      const full = await request('ai.reviewJob.get', { id: found.id, markSeen: true }, 10000).catch(() => null)
+      if (full) existingJob = full
+    }
+  }
+
+  let activeJobId = existingJob?.id || ''
+  let busy = false
+  let closed = false
+  let stopTick = null
+  let renderedKey = ''
   const body = h('div', { class: 'explain' })
-  openSheet(t('Explain · {what}', { what }), body)
+
+  const cleanup = () => {
+    if (closed) return
+    closed = true
+    if (stopTick) {
+      stopTick()
+      stopTick = null
+    }
+    _reviewJobListeners.delete(onJobsUpdated)
+    if (_openReviewModalJobId === activeJobId) _openReviewModalJobId = null
+    if (busy && activeJobId) {
+      toast(t('AI explanation continues in background: {label}', { label: shortLabel }), 'ok', 3200)
+      syncReviewJobs({ silent: true })
+    }
+  }
+
+  openSheet(t('Explain · {what}', { what }), body, [], { onClose: cleanup })
   const sheet = state.sheets[state.sheets.length - 1]
   sheet.el.classList.add('wide-sheet')
   placeSheet(sheet.el)
+
   const sendToChat = async () => {
     try {
-      const prompt = target.item
+      const prompt = item
         ? `请帮我解释这个 MR/PR（${what}）改了什么、为什么要这样改，以及需要注意哪些风险。`
-        : `请帮我查看并解释仓库 \`${state.repo}\` 中的提交 \`${target.hash}\`（${target.subject || ''}）：列出变更内容、变更原因与潜在注意事项。`
+        : `请帮我查看并解释仓库 \`${targetRepo}\` 中的提交 \`${hash}\`（${subject || ''}）：列出变更内容、变更原因与潜在注意事项。`
       await window.__AGY_AI__.sendMessage(prompt)
       toast('已发送到当前 Antigravity 对话进行解释', 'ok', 2600)
     } catch (e) {
@@ -8891,55 +8942,146 @@ async function explainSheet(target) {
     }
   }
   const canMsg = window.__AGY_AI__?.canMessage()
-  const status = h('div', { class: 'ai-status' })
-  const run1 = async () => {
-    clear(body).append(
-      h(
-        'div',
-        { class: 'explain-wait' },
-        h('span', { class: 'ai-dots' }, h('i'), h('i'), h('i')),
-        status,
-        canMsg ? h('button', { class: 'btn sm', style: { marginLeft: 'auto' }, onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null
-      )
-    )
-    const stop = aiTicker(status, 'AI', target.item ? t('the merge request') : t('the commit'))
+
+  const cancelJob = async () => {
+    if (!activeJobId) return
     try {
-      const r = await request('ai.explain', target.item ? { item: { ...target.item, ci: undefined } } : { repo: state.repo, hash: target.hash }, 118000)
-      stop()
-      if (!sheet.el.isConnected) return
+      await request('ai.reviewJob.cancel', { id: activeJobId }, 8000)
+    } catch {}
+    busy = false
+    if (stopTick) {
+      stopTick()
+      stopTick = null
+    }
+    renderJob({ status: 'canceled' })
+    syncReviewJobs({ silent: true })
+  }
+
+  const runInBg = () => {
+    closeSheet()
+  }
+
+  const renderJob = (job) => {
+    if (closed || !sheet.el.isConnected) return
+    const key = `${job.id || ''}:${job.status}:${job.finishedAt || 0}`
+    if (key === renderedKey && job.status !== 'running') return
+    renderedKey = key
+
+    if (stopTick) {
+      stopTick()
+      stopTick = null
+    }
+
+    if (job.status === 'running') {
+      busy = true
+      const status = h('div', { class: 'ai-status' })
+      clear(body).append(
+        h(
+          'div',
+          { class: 'explain-wait', style: { flexWrap: 'wrap', gap: '8px' } },
+          h('span', { class: 'ai-dots' }, h('i'), h('i'), h('i')),
+          status,
+          h(
+            'div',
+            { class: 'row', style: { marginLeft: 'auto', gap: '6px', flexWrap: 'wrap' } },
+            h('button', { type: 'button', class: 'btn sm', onClick: runInBg, title: t('Close this sheet and keep explaining in the background') }, t('Run in background')),
+            h('button', { type: 'button', class: 'btn sm danger', onClick: cancelJob }, icon('x', 11), t('Stop')),
+            canMsg ? h('button', { type: 'button', class: 'btn sm', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null
+          )
+        ),
+        h('div', { class: 'dim', style: { fontSize: '11.5px', marginTop: '8px' } }, t('Closing this window will keep the explanation running in the background; click the bottom status bar to view when ready.'))
+      )
+      stopTick = aiTicker(status, job.agentLabel || 'AI', item ? t('the merge request') : t('the commit'), job.startedAt)
+      return
+    }
+
+    busy = false
+    if (job.status === 'done') {
+      const text = String(job.result?.text || job.result?.review || '').trim()
+      const agent = job.result?.agent || job.agentLabel || 'AI'
       clear(body).append(
         h(
           'div',
           { class: 'explain-head' },
           icon('wand', 13),
-          h('span', null, t('Explained by {agent}. It reads the diff; check anything important.', { agent: r.agent })),
+          h('span', null, t('Explained by {agent}. It reads the diff; check anything important.', { agent })),
           h('span', { class: 'grow' }),
-          canMsg ? h('button', { class: 'btn sm', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
-          h('button', { class: 'btn sm', onClick: run1 }, icon('refresh', 12), t('Explain again')),
-          h('button', { class: 'btn sm', onClick: () => copy(r.text) }, icon('copy', 12), t('Copy'))
+          canMsg ? h('button', { type: 'button', class: 'btn sm', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
+          h('button', { type: 'button', class: 'btn sm', onClick: () => startExplain({ force: true }) }, icon('refresh', 12), t('Explain again')),
+          h('button', { type: 'button', class: 'btn sm', onClick: () => copy(text) }, icon('copy', 12), t('Copy'))
         ),
-        mdRender(r.text)
+        mdRender(text)
       )
-    } catch (e) {
-      stop()
-      if (sheet.el.isConnected)
-        clear(body).append(
-          h(
-            'div',
-            { class: 'empty' },
-            icon('alert', 28),
-            h('div', null, e.message),
-            h(
-              'div',
-              { class: 'row', style: { gap: '8px', marginTop: '10px', justifyContent: 'center' } },
-              canMsg ? h('button', { class: 'btn sm primary', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
-              h('button', { class: 'btn sm', onClick: run1 }, icon('refresh', 12), t('Try again'))
-            )
-          )
+      return
+    }
+
+    const errText = job.status === 'canceled' ? t('Stopped.') : job.error || t('AI explanation failed')
+    clear(body).append(
+      h(
+        'div',
+        { class: 'empty' },
+        icon(job.status === 'canceled' ? 'x' : 'alert', 28),
+        h('div', null, errText),
+        h(
+          'div',
+          { class: 'row', style: { gap: '8px', marginTop: '10px', justifyContent: 'center' } },
+          canMsg ? h('button', { type: 'button', class: 'btn sm primary', onClick: sendToChat }, icon('right', 12), t('Hand off to Main Chat')) : null,
+          h('button', { type: 'button', class: 'btn sm', onClick: () => startExplain({ force: true }) }, icon('refresh', 12), t('Try again'))
         )
+      )
+    )
+  }
+
+  const onJobsUpdated = async (list) => {
+    if (closed || !activeJobId) return
+    const summary = list.find((j) => j.id === activeJobId)
+    if (!summary) return
+    if (summary.status !== 'running' && busy) {
+      const full = await request('ai.reviewJob.get', { id: activeJobId, markSeen: true }, 10000).catch(() => null)
+      if (!closed && full) renderJob(full)
     }
   }
-  run1()
+  _reviewJobListeners.add(onJobsUpdated)
+
+  const startExplain = async ({ force = false } = {}) => {
+    renderedKey = ''
+    busy = true
+    try {
+      const job = await request(
+        'ai.reviewJob.start',
+        {
+          kind: 'explain',
+          repo: targetRepo,
+          hash,
+          commit: hash,
+          subject,
+          item,
+          label: shortLabel,
+          force
+        },
+        15000
+      )
+      if (closed) return
+      activeJobId = job.id
+      _openReviewModalJobId = job.id
+      state.reviewJobs = [job, ...(state.reviewJobs || []).filter((x) => x.id !== job.id)]
+      _reviewJobLastStatus.set(job.id, job.status)
+      renderBanner()
+      renderJob(job)
+      syncReviewJobs({ silent: true })
+    } catch (e) {
+      busy = false
+      if (!closed) renderJob({ status: 'error', error: e.message })
+    }
+  }
+
+  if (existingJob) {
+    _openReviewModalJobId = existingJob.id
+    renderJob(existingJob)
+    if (existingJob.status === 'running') syncReviewJobs({ silent: true })
+  } else {
+    startExplain({ force: false })
+  }
 }
 
 /* ---------- 3. drag a branch onto another: merge, rebase or push ---------- */

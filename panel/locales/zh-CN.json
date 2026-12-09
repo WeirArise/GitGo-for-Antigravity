@@ -1984,5 +1984,16 @@
   "Report Follow-up": "报告追问",
   "{agent} · In-dialog follow-up": "{agent} · 弹窗独立追问（不打扰主对话）",
   "Ask a follow-up about this report (stays in this dialog)…": "针对报告继续追问（仅在当前弹窗内，不打扰主对话）…",
-  "{agent} is replying…": "{agent} 正在回复追问…"
+  "{agent} is replying…": "{agent} 正在回复追问…",
+  "AI explanation ready: {label}": "AI 解释完成：{label}",
+  "View explanation": "查看解释",
+  "AI explanation failed: {label}": "AI 解释失败：{label}",
+  "Explaining {label} · {s}s": "解释中 {label} · {s}s",
+  "Explanation ready: {label}": "解释完成：{label}",
+  "AI tasks ({n})": "AI 任务 ({n})",
+  "AI results ready ({n})": "AI 结果就绪 ({n})",
+  "AI explanation continues in background: {label}": "AI 解释已在后台继续：{label}",
+  "Close this sheet and keep explaining in the background": "关闭此窗口并在后台继续解释",
+  "Closing this window will keep the explanation running in the background; click the bottom status bar to view when ready.": "关闭此窗口不会中断解释；完成后可点底部状态栏或提醒卡片随时回看。",
+  "AI explanation failed": "AI 解释失败"
 }
